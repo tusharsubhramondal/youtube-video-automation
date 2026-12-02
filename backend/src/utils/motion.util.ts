@@ -201,9 +201,8 @@ export function buildCameraMotionFilter(params: BuildMotionFilterParams): {
       const fgStep = (0.18 / frames).toFixed(5);
       const fgW = Math.round((width * 0.75) / 2) * 2;
       const fgH = Math.round((height * 0.75) / 2) * 2;
-      const cropW = Math.round(width * 1.5);
-      const cropH = Math.round(height * 1.5);
-      filter = `split=2[bg_raw][fg_raw];[bg_raw]boxblur=6:1,vignette=PI/4,zoompan=z='min(zoom+${bgStep},1.08)':d=${frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${width}x${height}:fps=${fps}[bg];[fg_raw]crop=${cropW}:${cropH},zoompan=z='min(zoom+${fgStep},1.22)':d=${frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${fgW}x${fgH}:fps=${fps},vignette=PI/4[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2`;
+      // Crop exactly to target resolution (inside 1.25x pre-scaled input bounds)
+      filter = `split=2[bg_raw][fg_raw];[bg_raw]boxblur=6:1,vignette=PI/4,zoompan=z='min(zoom+${bgStep},1.08)':d=${frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${width}x${height}:fps=${fps}[bg];[fg_raw]crop=${width}:${height},zoompan=z='min(zoom+${fgStep},1.22)':d=${frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${fgW}x${fgH}:fps=${fps},vignette=PI/4[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2`;
       break;
     }
 
