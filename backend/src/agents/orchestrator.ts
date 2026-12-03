@@ -55,7 +55,7 @@ export class MasterOrchestrator {
   async runPipeline(projectId: string, startFromStage = 'research') {
     logger.info(`[MasterOrchestrator] Starting automated pipeline for Project ${projectId} starting at "${startFromStage}"`);
 
-    const stages = ['research', 'script', 'image', 'video', 'voice', 'editing', 'thumbnail', 'seo'];
+    const stages = ['research', 'script', 'image', 'voice', 'video', 'editing', 'thumbnail', 'seo'];
     const startIndex = Math.max(0, stages.indexOf(startFromStage.toLowerCase()));
 
     const executionSummary: Record<string, any> = {};
@@ -77,13 +77,13 @@ export class MasterOrchestrator {
       }
 
       if (startIndex <= 3) {
-        logger.info('[Pipeline Stage 4/8] Running Video Agent...');
-        executionSummary.video = await videoAgent.run(projectId);
+        logger.info('[Pipeline Stage 4/8] Running Voice Agent (establishing exact scene durations)...');
+        executionSummary.voice = await voiceAgent.run(projectId);
       }
 
       if (startIndex <= 4) {
-        logger.info('[Pipeline Stage 5/8] Running Voice Agent...');
-        executionSummary.voice = await voiceAgent.run(projectId);
+        logger.info('[Pipeline Stage 5/8] Running Video Agent (matching voiceover durations)...');
+        executionSummary.video = await videoAgent.run(projectId);
       }
 
       if (startIndex <= 5) {

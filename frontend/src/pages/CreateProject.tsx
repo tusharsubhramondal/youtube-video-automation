@@ -92,6 +92,7 @@ export const CreateProject: React.FC = () => {
   ];
 
   const visualStyles = [
+    { id: 'Ink Explainer', label: 'Ink Explainer (Sketch)', desc: 'Fast-paced hand-drawn black ink sketch on clean paper + accent color' },
     { id: '2.5D Parallax', label: '2.5D Depth Parallax', desc: 'Cinematic multiplane depth, drift & atmospheric particles' },
     { id: 'Cinematic', label: 'Cinematic Movie', desc: 'Volumetric lighting, 35mm film look' },
     { id: 'Photorealistic', label: 'Photorealistic 8K', desc: 'Real-world photography details' },

@@ -132,8 +132,15 @@ Schema:
     try {
       const isShorts = params.format === 'SHORTS';
       const sceneCount = isShorts
-        ? Math.max(3, Math.round(params.targetDuration / 5))
-        : Math.max(4, Math.min(40, Math.round(params.targetDuration / 20)));
+        ? Math.max(4, Math.min(45, Math.round(params.targetDuration / 4)))
+        : Math.max(6, Math.min(65, Math.round(params.targetDuration / 5)));
+
+      const isInkExplainer = params.visualStyle?.toLowerCase().includes('ink');
+      const styleDirective = isInkExplainer
+        ? `VISUAL STYLE DIRECTIVE (INK EXPLAINER):
+- Every "visualPrompt" MUST describe a minimalist 2D hand-drawn black ink sketch / line-art illustration on a clean off-white or cream parchment background, with clean negative space, expressive simple characters or visual metaphors, and ONE bold accent marker color (like red or amber). Keep backgrounds uncluttered.`
+        : `VISUAL STYLE DIRECTIVE:
+- Tailor every "visualPrompt" vividly for "${params.visualStyle}" style.`;
 
       const isBengali = params.language?.toLowerCase().includes('bengali') || params.language === 'bn' || params.language === 'বাংলা';
       const languageInstruction = isBengali
@@ -146,14 +153,20 @@ Schema:
 - CRITICAL EXCEPTION: Each "visualPrompt" MUST ALWAYS BE IN ENGLISH for the AI text-to-image generator.`;
 
       const prompt = `You are an elite YouTube Scriptwriter and Director.
-Craft a scene-by-scene production script for a YouTube video:
+Craft a fast-paced scene-by-scene production script for a YouTube video:
 Topic: "${params.topic}"
-Format: "${params.format}" (${isShorts ? '9:16 vertical fast-paced hook' : '16:9 standard cinematic storytelling'})
+Format: "${params.format}" (${isShorts ? '9:16 vertical fast-paced hook' : '16:9 dynamic explainer storytelling'})
 Target Duration: ${params.targetDuration} seconds
 Visual Style: "${params.visualStyle}"
 Voice Style: "${params.voiceStyle}"
 Target Language: "${params.language}"
-Target Scene Count: approximately ${sceneCount} scenes.
+Target Scene Count: ${sceneCount} scenes (approximately 4 to 6 seconds per scene).
+
+PACING & VISUAL RHYTHM RULES (CRITICAL):
+- Break the narration into fast, punchy 4-6 second visual beats (like Ink Explainer / high-retention explainer videos), NEVER 15-20 second monologues per image.
+- Each scene MUST contain ONLY 1 short, crisp spoken sentence (strictly 8 to 15 words maximum in "narrationText"). NEVER put multiple sentences or long paragraphs in a single scene.
+- Every new idea, example, or beat MUST split into a separate scene with its own fresh "visualPrompt".
+${styleDirective}
 
 ${languageInstruction}
 

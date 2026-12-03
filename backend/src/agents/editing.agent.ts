@@ -19,6 +19,15 @@ export interface EditingOptions {
   voiceVolume?: number;
 }
 
+function probeMediaDuration(filePath: string): Promise<number> {
+  return new Promise((resolve) => {
+    ffmpeg.ffprobe(filePath, (err, metadata) => {
+      if (err) resolve(0);
+      else resolve(Number(metadata?.format?.duration || 0));
+    });
+  });
+}
+
 export const editingAgent = {
   name: 'Editing Agent',
 
@@ -57,39 +66,6 @@ export const editingAgent = {
         data: { status: 'EDITING', currentStage: 'editing' },
       });
 
-      // -------------------------------------------------------------
-      // AUTO-SYNC SCENE DURATIONS WITH SPOKEN AUDIO (Option B)
-      // Adapts each scene's visual length to the natural spoken voice
-      // -------------------------------------------------------------
-      logger.info('[EditingAgent] Harmonizing scene durations with narration audio length...');
-      for (const scene of project.scenes) {
-        if (scene.audioUrl) {
-          const audioPath = resolveAssetLocalPath(scene.audioUrl);
-          if (audioPath && fs.existsSync(audioPath) && fs.statSync(audioPath).size > 500) {
-            try {
-              const audioDur: number = await new Promise((res, rej) => {
-                ffmpeg.ffprobe(audioPath, (err, metadata) => {
-                  if (err) rej(err);
-                  else res(metadata.format?.duration || 0);
-                });
-              });
-
-              if (audioDur > 0) {
-                // Natural speaking duration + 0.8s breath/transition pause
-                const naturalDuration = Math.max(3.0, Math.round((audioDur + 0.8) * 10) / 10);
-                scene.duration = naturalDuration;
-                await prisma.videoScene.update({
-                  where: { id: scene.id },
-                  data: { duration: naturalDuration },
-                }).catch(() => {});
-              }
-            } catch (err: any) {
-              logger.warn(`Could not probe audio for scene ${scene.sceneNumber}: ${err.message}`);
-            }
-          }
-        }
-      }
-
       const isShorts = project.format === 'SHORTS';
       const targetResolution = options?.resolution || project.settings?.resolution || '1080p';
       let width = isShorts ? 1080 : 1920;
@@ -101,6 +77,36 @@ export const editingAgent = {
       }
 
       const fps = options?.fps || project.settings?.fps || 30;
+
+      // -------------------------------------------------------------
+      // AUTO-SYNC SCENE DURATIONS WITH SPOKEN AUDIO (FRAME-QUANTIZED)
+      // -------------------------------------------------------------
+      logger.info('[EditingAgent] Harmonizing scene durations with narration audio length...');
+      for (const scene of project.scenes) {
+        let rawDur = Math.max(2.0, scene.duration || 5.0);
+        if (scene.audioUrl) {
+          const audioPath = resolveAssetLocalPath(scene.audioUrl);
+          if (audioPath && fs.existsSync(audioPath) && fs.statSync(audioPath).size > 500) {
+            try {
+              const audioDur = await probeMediaDuration(audioPath);
+              if (audioDur > 0) {
+                rawDur = Math.max(2.0, audioDur + 0.25);
+              }
+            } catch (err: any) {
+              logger.warn(`Could not probe audio for scene ${scene.sceneNumber}: ${err.message}`);
+            }
+          }
+        }
+
+        const exactFrames = Math.max(Math.round(2.0 * fps), Math.round(rawDur * fps));
+        const frameAlignedDuration = Math.round((exactFrames / fps) * 1000) / 1000;
+        scene.duration = frameAlignedDuration;
+        await prisma.videoScene.update({
+          where: { id: scene.id },
+          data: { duration: frameAlignedDuration },
+        }).catch(() => {});
+      }
+
       const enableSubtitles = options?.enableSubtitles !== undefined
         ? options.enableSubtitles
         : project.settings?.enableSubtitles !== undefined
@@ -115,87 +121,71 @@ export const editingAgent = {
       const outputPath = path.join(renderDir, outputFilename);
       const outputUrl = getProjectAssetUrl(project.id, 'renders', outputFilename);
 
-      const totalEstimatedDuration = project.scenes.reduce((acc, s) => acc + (s.duration || 5), 0);
-
       // -------------------------------------------------------------
-      // 1. SUBTITLE GENERATION (.SRT & .VTT)
+      // 1. VIDEO SCENE CLIPS PREPARATION (FRAME-EXACT)
       // -------------------------------------------------------------
-      logger.info('[EditingAgent] Step 1/4: Generating synchronized subtitle files (.srt & .vtt)...');
-      const subDir = getProjectStoragePath(project.id, 'subtitles');
-      const srtFilename = `subtitles_${Date.now()}.srt`;
-      const vttFilename = `subtitles_${Date.now()}.vtt`;
-      const srtPath = path.join(subDir, srtFilename);
-      const vttPath = path.join(subDir, vttFilename);
-      const srtUrl = getProjectAssetUrl(project.id, 'subtitles', srtFilename);
-
-      const subtitleScenes = project.scenes.map((s) => ({
-        sceneNumber: s.sceneNumber,
-        narrationText: s.narrationText,
-        duration: s.duration,
-      }));
-
-      SubtitleService.generateSrt(subtitleScenes, srtPath, isShorts);
-      SubtitleService.generateVtt(subtitleScenes, vttPath, isShorts);
-
-      // Save Subtitle Assets to DB
-      await prisma.generatedAsset.create({
-        data: {
-          projectId,
-          type: 'SUBTITLE',
-          provider: 'AutoTube Subtitle Engine',
-          prompt: `Synchronized subtitles for ${project.title}`,
-          url: srtUrl,
-          localPath: srtPath,
-        },
-      });
-
-      // -------------------------------------------------------------
-      // 2. VIDEO SCENE CLIPS PREPARATION
-      // -------------------------------------------------------------
-      logger.info('[EditingAgent] Step 2/4: Standardizing scene video clips & transitions...');
+      logger.info('[EditingAgent] Step 1/4: Standardizing scene video clips to exact voiceover frame counts...');
       const standardizedClipPaths: string[] = [];
+      const actualClipDurations: number[] = [];
 
       for (let i = 0; i < project.scenes.length; i++) {
         const scene = project.scenes[i];
-        const sceneDuration = scene.duration || 5.0;
+        const exactFrames = Math.max(Math.round(2.0 * fps), Math.round((scene.duration || 5.0) * fps));
+        const sceneDuration = exactFrames / fps;
         const normClipPath = path.join(config.storage.tempDir, `norm_${project.id}_s${scene.sceneNumber}_${Date.now()}.mp4`);
         tempFilesToClean.push(normClipPath);
 
         let sourceFile: string | null = null;
         if (scene.videoUrl) {
           const resolved = resolveAssetLocalPath(scene.videoUrl);
-          if (resolved) sourceFile = resolved;
+          if (resolved && fs.existsSync(resolved) && fs.statSync(resolved).size > 1000) {
+            sourceFile = resolved;
+          }
         }
 
         if (!sourceFile && scene.imageUrl) {
           const resolved = resolveAssetLocalPath(scene.imageUrl);
-          if (resolved) sourceFile = resolved;
+          if (resolved && fs.existsSync(resolved) && fs.statSync(resolved).size > 200) {
+            sourceFile = resolved;
+          }
+        }
+
+        const isImageSource = Boolean(
+          sourceFile && (sourceFile.endsWith('.png') || sourceFile.endsWith('.jpg') || sourceFile.endsWith('.jpeg'))
+        );
+        let srcVideoDur = 0;
+        if (sourceFile && !isImageSource) {
+          srcVideoDur = await probeMediaDuration(sourceFile);
         }
 
         await new Promise<void>((resolve, reject) => {
           let cmd = ffmpeg();
-          const fadeDuration = 0.3;
+          const fadeDuration = 0.12;
           const fadeOutStart = Math.max(0, sceneDuration - fadeDuration);
           const transitionFilter = `fade=t=in:st=0:d=${fadeDuration},fade=t=out:st=${fadeOutStart}:d=${fadeDuration}`;
 
-          if (sourceFile && (sourceFile.endsWith('.png') || sourceFile.endsWith('.jpg') || sourceFile.endsWith('.jpeg'))) {
-            // Static image: create loop clip with 2.5D Parallax / dynamic camera motion and scene transition
-            const totalFrames = Math.round(sceneDuration * fps);
+          if (sourceFile && isImageSource) {
             const { filter: motionFilter, motion } = buildCameraMotionFilter({
               movement: scene.cameraMovement || undefined,
               sceneIndex: i,
-              totalFrames,
+              totalFrames: exactFrames,
               width,
               height,
               fps,
             });
-            logger.info(`[EditingAgent] Scene ${scene.sceneNumber}: motion / parallax [${motion}] (directive: "${scene.cameraMovement || 'auto'}")`);
+            logger.info(`[EditingAgent] Scene ${scene.sceneNumber}: motion / parallax [${motion}] (${sceneDuration.toFixed(2)}s, ${exactFrames} frames)`);
+
+            const scaleW = Math.round((width * 1.25) / 2) * 2;
+            const scaleH = Math.round((height * 1.25) / 2) * 2;
 
             cmd = cmd
               .input(sourceFile)
-              .loop(sceneDuration)
+              .inputOptions([
+                '-framerate', `${fps}`,
+                '-loop', '1',
+              ])
               .videoFilters([
-                `scale=${width * 2}:${height * 2}`,
+                `scale=${scaleW}:${scaleH}`,
                 motionFilter,
                 transitionFilter,
                 'setsar=1',
@@ -203,20 +193,34 @@ export const editingAgent = {
                 'format=yuv420p',
               ]);
           } else if (sourceFile) {
-            // Existing video clip: scale, pad & scene transition
+            // Adapt existing clip duration cleanly to match exact voiceover frame count
+            const filters: string[] = [
+              `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+              `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
+            ];
+
+            if (srcVideoDur > 0.1 && Math.abs(srcVideoDur - sceneDuration) > 0.04) {
+              const stretchRatio = sceneDuration / srcVideoDur;
+              if (stretchRatio >= 0.35 && stretchRatio <= 3.0) {
+                filters.push(`setpts=${stretchRatio.toFixed(6)}*PTS`);
+              } else if (srcVideoDur < sceneDuration) {
+                const padSec = (sceneDuration - srcVideoDur + 0.5).toFixed(2);
+                filters.push(`tpad=stop_mode=clone:stop_duration=${padSec}`);
+              }
+            }
+
+            filters.push(
+              `fps=${fps}`,
+              transitionFilter,
+              'setsar=1',
+              `setdar=${isShorts ? '9/16' : '16/9'}`,
+              'format=yuv420p'
+            );
+
             cmd = cmd
               .input(sourceFile)
-              .videoFilters([
-                `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
-                `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
-                `fps=${fps}`,
-                transitionFilter,
-                'setsar=1',
-                `setdar=${isShorts ? '9/16' : '16/9'}`,
-                'format=yuv420p',
-              ]);
+              .videoFilters(filters);
           } else {
-            // Procedural fallback
             cmd = cmd
               .input(`testsrc=duration=${sceneDuration}:size=${width}x${height}:rate=${fps}`)
               .inputFormat('lavfi')
@@ -226,7 +230,10 @@ export const editingAgent = {
           cmd
             .outputOptions([
               '-c:v', 'libx264',
+              '-preset', 'veryfast',
               '-pix_fmt', 'yuv420p',
+              '-r', `${fps}`,
+              '-frames:v', `${exactFrames}`,
               '-t', `${sceneDuration}`,
             ])
             .output(normClipPath)
@@ -240,7 +247,12 @@ export const editingAgent = {
             })
             .run();
         });
+
+        const probedNormDur = await probeMediaDuration(normClipPath);
+        actualClipDurations.push(probedNormDur > 0 ? probedNormDur : sceneDuration);
       }
+
+      const totalActualDuration = actualClipDurations.reduce((acc, d) => acc + d, 0);
 
       // Concat list for standardized clips
       const concatListPath = path.join(config.storage.tempDir, `concat_${project.id}_${Date.now()}.txt`);
@@ -249,15 +261,46 @@ export const editingAgent = {
       fs.writeFileSync(concatListPath, concatContent);
 
       // -------------------------------------------------------------
-      // 3. AUDIO MIXING & DUCKING (VOICEOVER + BACKGROUND MUSIC)
+      // 2. SUBTITLE GENERATION (.SRT & .VTT) LOCKED TO ACTUAL CLIP TIMINGS
       // -------------------------------------------------------------
-      logger.info('[EditingAgent] Step 3/4: Compiling narration audio and mixing background music...');
-      const unifiedAudioPath = path.join(config.storage.tempDir, `audio_${project.id}_${Date.now()}.mp3`);
+      logger.info('[EditingAgent] Step 2/4: Generating frame-locked subtitle files (.srt & .vtt)...');
+      const subDir = getProjectStoragePath(project.id, 'subtitles');
+      const srtFilename = `subtitles_${Date.now()}.srt`;
+      const vttFilename = `subtitles_${Date.now()}.vtt`;
+      const srtPath = path.join(subDir, srtFilename);
+      const vttPath = path.join(subDir, vttFilename);
+      const srtUrl = getProjectAssetUrl(project.id, 'subtitles', srtFilename);
+
+      const subtitleScenes = project.scenes.map((s, idx) => ({
+        sceneNumber: s.sceneNumber,
+        narrationText: s.narrationText,
+        duration: actualClipDurations[idx] ?? s.duration,
+      }));
+
+      SubtitleService.generateSrt(subtitleScenes, srtPath, isShorts);
+      SubtitleService.generateVtt(subtitleScenes, vttPath, isShorts);
+
+      await prisma.generatedAsset.create({
+        data: {
+          projectId,
+          type: 'SUBTITLE',
+          provider: 'AutoTube Subtitle Engine',
+          prompt: `Synchronized subtitles for ${project.title}`,
+          url: srtUrl,
+          localPath: srtPath,
+        },
+      });
+
+      // -------------------------------------------------------------
+      // 3. LOSSLESS PCM AUDIO COMPILATION (ZERO MP3-DELAY DRIFT)
+      // -------------------------------------------------------------
+      logger.info('[EditingAgent] Step 3/4: Compiling sample-accurate narration audio and mixing background music...');
+      const unifiedAudioPath = path.join(config.storage.tempDir, `audio_${project.id}_${Date.now()}.wav`);
       tempFilesToClean.push(unifiedAudioPath);
 
-      // Collect audio clips for each scene
       const sceneAudioSegments: string[] = [];
-      for (const scene of project.scenes) {
+      for (let i = 0; i < project.scenes.length; i++) {
+        const scene = project.scenes[i];
         let audioFile: string | null = null;
         if (scene.audioUrl) {
           const resolved = resolveAssetLocalPath(scene.audioUrl);
@@ -266,23 +309,23 @@ export const editingAgent = {
           }
         }
 
-        const segmentPath = path.join(config.storage.tempDir, `seg_${project.id}_s${scene.sceneNumber}_${Date.now()}.mp3`);
+        const segmentPath = path.join(config.storage.tempDir, `seg_${project.id}_s${scene.sceneNumber}_${Date.now()}.wav`);
         tempFilesToClean.push(segmentPath);
         await new Promise<void>((resolve, reject) => {
           let cmd = ffmpeg();
-          const targetDur = scene.duration || 5.0;
+          const targetDur = actualClipDurations[i] ?? scene.duration ?? 5.0;
 
           if (audioFile) {
             cmd = cmd
               .input(audioFile)
               .audioFilters(['apad']);
           } else {
-            logger.warn(`[EditingAgent] Scene ${scene.sceneNumber} audio missing or empty (0 bytes). Generating ${targetDur}s silence track.`);
+            logger.warn(`[EditingAgent] Scene ${scene.sceneNumber} audio missing or empty (0 bytes). Generating ${targetDur.toFixed(2)}s silence track.`);
             cmd = cmd.input(`aevalsrc=0:d=${targetDur}`).inputFormat('lavfi');
           }
 
           cmd
-            .outputOptions(['-c:a', 'libmp3lame', '-ar', '44100', '-b:a', '192k', '-t', `${targetDur}`])
+            .outputOptions(['-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2', '-t', `${targetDur}`])
             .output(segmentPath)
             .on('end', () => {
               sceneAudioSegments.push(segmentPath);
@@ -293,7 +336,6 @@ export const editingAgent = {
         });
       }
 
-      // Concat voiceover segments
       const audioConcatListPath = path.join(config.storage.tempDir, `audio_concat_${project.id}_${Date.now()}.txt`);
       tempFilesToClean.push(audioConcatListPath);
       fs.writeFileSync(audioConcatListPath, sceneAudioSegments.map((p) => `file '${p.replace(/\\/g, '/')}'`).join('\n'));
@@ -302,34 +344,29 @@ export const editingAgent = {
         ffmpeg()
           .input(audioConcatListPath)
           .inputOptions(['-f', 'concat', '-safe', '0'])
-          .outputOptions(['-c:a', 'libmp3lame'])
+          .outputOptions(['-c:a', 'pcm_s16le'])
           .output(unifiedAudioPath)
           .on('end', () => resolve())
           .on('error', reject)
           .run();
       });
 
-      // -------------------------------------------------------------
-      // 4. FINAL FFmpeg COMPOSITION & SUBTITLE BURN-IN
-      // -------------------------------------------------------------
-      logger.info('[EditingAgent] Step 4/4: Final rendering with video concat, audio ducking, and subtitle burn-in...');
+      logger.info(`[EditingAgent] Step 4/4: Final rendering (${totalActualDuration.toFixed(2)}s exact video/audio/subtitle sync)...`);
 
       await new Promise<void>((resolve, reject) => {
         let master = ffmpeg()
           .input(concatListPath)
           .inputOptions(['-f', 'concat', '-safe', '0'])
-          .input(unifiedAudioPath); // Input 1: Voiceover narration
+          .input(unifiedAudioPath);
 
-        // Check if background music exists
         let bgmInputIndex = -1;
-        let bgmPathToUse = options?.backgroundMusicPath;
+        const bgmPathToUse = options?.backgroundMusicPath;
 
         if (bgmPathToUse && fs.existsSync(bgmPathToUse)) {
           master = master.input(bgmPathToUse);
           bgmInputIndex = 2;
         } else {
-          // Subtle harmonic ambient chord wash backing track
-          master = master.input(`aevalsrc=0.03*sin(2*PI*220*t)+0.02*sin(2*PI*277*t)+0.02*sin(2*PI*330*t):d=${totalEstimatedDuration}`).inputFormat('lavfi');
+          master = master.input(`aevalsrc=0.03*sin(2*PI*220*t)+0.02*sin(2*PI*277*t)+0.02*sin(2*PI*330*t):d=${totalActualDuration}`).inputFormat('lavfi');
           bgmInputIndex = 2;
         }
 
@@ -349,24 +386,24 @@ export const editingAgent = {
         // Ensure explicit square pixel aspect ratio (SAR 1:1) and proper DAR (9:16 for Shorts, 16:9 for Regular)
         const targetDar = isShorts ? '9/16' : '16/9';
         videoFilters.push(`setsar=1,setdar=${targetDar}`);
-        master = master.videoFilters(videoFilters);
 
         // Mix Voice and Music with volume ducking
         master = master
           .complexFilter([
+            `[0:v]${videoFilters.join(',')}[vout]`,
             `[1:a]volume=${voiceVol}[voice]`,
             `[${bgmInputIndex}:a]volume=${bgMusicVol},aloop=loop=-1:size=2e+09[bgm]`,
             '[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]',
           ])
           .outputOptions([
-            '-map', '0:v',
+            '-map', '[vout]',
             '-map', '[aout]',
             '-c:v', 'libx264',
             '-pix_fmt', 'yuv420p',
             '-aspect', isShorts ? '9:16' : '16:9',
             '-c:a', 'aac',
             '-b:a', '192k',
-            '-t', `${totalEstimatedDuration}`,
+            '-t', `${totalActualDuration}`,
             '-movflags', '+faststart',
           ])
           .output(outputPath)
@@ -412,7 +449,7 @@ export const editingAgent = {
             outputPath,
             outputUrl,
             fileSizeBytes: BigInt(stats.size),
-            durationSec: totalEstimatedDuration,
+            durationSec: totalActualDuration,
           },
         });
       }

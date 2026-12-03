@@ -49,6 +49,7 @@ export class FFmpegVideoProvider implements VideoProvider {
           '-c:v', 'libx264',
           '-preset', 'veryfast',
           '-pix_fmt', 'yuv420p',
+          '-frames:v', `${Math.round(duration * fps)}`,
           '-t', `${duration}`,
         ])
         .output(options.outputPath)
@@ -78,9 +79,9 @@ export class FFmpegVideoProvider implements VideoProvider {
     const isShorts = options.aspectRatio === '9:16';
     const width = isShorts ? 1080 : 1920;
     const height = isShorts ? 1920 : 1080;
-    const duration = Math.max(1, Math.round(options.durationSeconds || 5));
     const fps = 30;
-    const totalFrames = duration * fps;
+    const totalFrames = Math.max(fps, Math.round((options.durationSeconds || 5) * fps));
+    const duration = totalFrames / fps;
 
     // Build targeted motion filter
     const { filter: motionFilter, motion } = buildCameraMotionFilter({

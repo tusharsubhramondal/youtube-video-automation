@@ -56,8 +56,11 @@ export const imageAgent = {
         const outputPath = path.join(imageDir, filename);
 
         // Enhance prompt with character consistency & coherent artistic styling
-        const consistencyDirective = `consistent character design and continuity, coherent wardrobe and identity, ${project.visualStyle} aesthetic, cinematic lighting`;
-        const enrichedPrompt = `${scene.visualPrompt}, ${consistencyDirective}, sharp details, 8k`;
+        const isInkExplainer = project.visualStyle?.toLowerCase().includes('ink');
+        const consistencyDirective = isInkExplainer
+          ? `minimalist 2D hand-drawn black ink line-art illustration on clean off-white parchment background, consistent simple character design, crisp clean vector sketch outlines, single red accent highlight, clean negative space`
+          : `consistent character design and continuity, coherent wardrobe and identity, ${project.visualStyle} aesthetic, cinematic lighting, sharp details, 8k`;
+        const enrichedPrompt = `${scene.visualPrompt}, ${consistencyDirective}`;
 
         const imgResult = await imageProvider.generateImage({
           prompt: enrichedPrompt,

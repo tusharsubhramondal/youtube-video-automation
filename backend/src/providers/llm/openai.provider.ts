@@ -88,18 +88,29 @@ Return a valid JSON object matching this schema:
   }): Promise<ScriptResult> {
     const isShorts = params.format === 'SHORTS';
     const sceneCount = isShorts
-      ? Math.max(3, Math.round(params.targetDuration / 5))
-      : Math.max(4, Math.round(params.targetDuration / 12));
+      ? Math.max(4, Math.min(45, Math.round(params.targetDuration / 4)))
+      : Math.max(6, Math.min(65, Math.round(params.targetDuration / 5)));
+
+    const isInkExplainer = params.visualStyle?.toLowerCase().includes('ink');
+    const styleDirective = isInkExplainer
+      ? `- VISUAL STYLE (INK EXPLAINER): Every "visualPrompt" MUST describe a minimalist 2D hand-drawn black ink sketch / line-art illustration on a clean off-white/parchment background, clean negative space, expressive simple characters or visual metaphors, and one accent color (red or amber).`
+      : `- Tailor every "visualPrompt" vividly for "${params.visualStyle}" style.`;
 
     const systemPrompt = `You are an elite YouTube Scriptwriter and Director. Return ONLY valid JSON matching the exact schema requested.`;
-    const userPrompt = `Craft a scene-by-scene production script for a YouTube video:
+    const userPrompt = `Craft a fast-paced scene-by-scene production script for a YouTube video:
 Topic: "${params.topic}"
-Format: "${params.format}" (${isShorts ? '9:16 vertical fast-paced hook' : '16:9 standard cinematic storytelling'})
+Format: "${params.format}" (${isShorts ? '9:16 vertical fast-paced hook' : '16:9 dynamic explainer storytelling'})
 Target Duration: ${params.targetDuration} seconds
 Visual Style: "${params.visualStyle}"
 Voice Style: "${params.voiceStyle}"
 Language: "${params.language}"
-Target Scene Count: approximately ${sceneCount} scenes.
+Target Scene Count: ${sceneCount} scenes (approximately 4 to 6 seconds per scene).
+
+PACING & VISUAL RHYTHM RULES (CRITICAL):
+- Break the narration into fast, punchy 4-6 second visual beats (just like top explainer channels).
+- Each scene MUST contain ONLY 1 short, crisp spoken sentence (strictly 8 to 15 words maximum in "narrationText"). NEVER write multi-sentence paragraphs inside a single scene.
+- Every new idea, contrast, or action MUST be a separate scene with its own fresh "visualPrompt".
+${styleDirective}
 
 Research Context:
 Angle: ${params.research.angle}
