@@ -2,6 +2,11 @@ import axios from 'axios';
 import { LLMProvider, ResearchResult, ScriptResult } from '../interfaces.js';
 import { logger } from '../../utils/logger.js';
 import { safeParseJson } from '../../utils/json.util.js';
+import {
+  buildChapterPlan,
+  buildChapterPromptBlock,
+  assembleSeoDescription,
+} from '../../utils/chapter.util.js';
 
 export class OpenAIProvider implements LLMProvider {
   name = 'OpenAI';
@@ -142,6 +147,7 @@ Return a valid JSON object matching this exact schema:
     topic: string;
     script: ScriptResult;
     category: string;
+    language?: string;
   }): Promise<{
     titles: string[];
     description: string;
@@ -149,24 +155,55 @@ Return a valid JSON object matching this exact schema:
     hashtags: string[];
     thumbnailTextIdeas: string[];
   }> {
+    const plan = buildChapterPlan(
+      params.script.scenes || [],
+      params.script.totalEstimatedDuration
+    );
+    const chapterPromptBlock = buildChapterPromptBlock(plan);
+    const chapterCount = plan.slots.length;
+    const languageDirective =
+      params.language && params.language !== 'English'
+        ? `All titles, description, chapterTitles, and thumbnailTextIdeas MUST be written in "${params.language}".`
+        : '';
+
     const systemPrompt = `You are a YouTube SEO Master. Return ONLY valid JSON matching the requested schema.`;
     const userPrompt = `Generate hyper-optimized YouTube metadata for this video:
 Topic: "${params.topic}"
 Category: "${params.category}"
 Script Title: "${params.script.title}"
 Script Hook: "${params.script.hook}"
+${params.language ? `Language: "${params.language}"` : ''}
+Exact Video Duration: ${plan.formattedTotal} (${Math.round(plan.totalDurationSec)} seconds)
+
+FULL VIDEO CHAPTER SECTIONS (ALL SCENES & EXACT START TIMES):
+${chapterPromptBlock}
+
+${languageDirective}
+
+CRITICAL INSTRUCTIONS:
+- Do NOT invent timestamps. Return "chapterTitles" as an array of EXACTLY ${chapterCount} concise engaging chapter titles matching Chapter 1..${chapterCount} above (without timestamps).
+- In "description", write an SEO-rich hook, summary, and call to action without timestamp lines.
 
 Return valid JSON with:
 {
   "titles": string[] (5 high-CTR title variations under 80 characters, avoiding spammy clickbait),
-  "description": string (SEO-rich description including timestamps/chapters, hook, and call to action),
-  "tags": string[] (15-20 relevant comma-separated YouTube tags),
+  "description": string (SEO-rich description with hook, summary, and call to action),
+  "chapterTitles": string[] (exact ${chapterCount} engaging chapter titles matching Chapter 1..${chapterCount} above),
+  "tags": string[] (15-20 relevant YouTube tags),
   "hashtags": string[] (5 trending hashtags starting with #),
   "thumbnailTextIdeas": string[] (4 punchy 2-4 word phrases to put on the thumbnail image)
 }`;
 
     const rawText = await this.executeChatCompletion(systemPrompt, userPrompt);
-    return safeParseJson(rawText);
+    const parsed = safeParseJson<any>(rawText);
+
+    return {
+      titles: Array.isArray(parsed?.titles) ? parsed.titles : [params.script.title || params.topic],
+      description: assembleSeoDescription(parsed?.description || '', plan, parsed?.chapterTitles),
+      tags: Array.isArray(parsed?.tags) ? parsed.tags : [],
+      hashtags: Array.isArray(parsed?.hashtags) ? parsed.hashtags : [],
+      thumbnailTextIdeas: Array.isArray(parsed?.thumbnailTextIdeas) ? parsed.thumbnailTextIdeas : [],
+    };
   }
 
   async generateThumbnailPrompt(topic: string, visualStyle: string): Promise<{

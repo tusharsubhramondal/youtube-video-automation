@@ -1,6 +1,32 @@
 import { prisma } from '../services/prisma.service.js';
 import { getLLMProvider } from '../providers/llm/index.js';
 import { logger } from '../utils/logger.js';
+import { resolveAssetLocalPath } from '../utils/storage.util.js';
+import fs from 'fs';
+
+function parseSrtTimeToSeconds(srtTime: string): number {
+  const m = srtTime.trim().match(/^(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})$/);
+  if (!m) return 0;
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
+}
+
+function getSrtSceneDurations(srtPath: string): number[] {
+  try {
+    if (!fs.existsSync(srtPath)) return [];
+    const content = fs.readFileSync(srtPath, 'utf-8');
+    const durations: number[] = [];
+    const regex = /(\d{1,2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{3})/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(content)) !== null) {
+      const start = parseSrtTimeToSeconds(match[1]);
+      const end = parseSrtTimeToSeconds(match[2]);
+      durations.push(Math.max(0.5, Math.round((end - start) * 1000) / 1000));
+    }
+    return durations;
+  } catch {
+    return [];
+  }
+}
 
 export const seoAgent = {
   name: 'SEO Agent',
@@ -22,7 +48,14 @@ export const seoAgent = {
     try {
       const project = await prisma.videoProject.findUnique({
         where: { id: projectId },
-        include: { scenes: { orderBy: { sceneNumber: 'asc' } } },
+        include: {
+          scenes: { orderBy: { sceneNumber: 'asc' } },
+          assets: {
+            where: { type: 'SUBTITLE' },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+          },
+        },
       });
 
       if (!project) throw new Error('Project not found');
@@ -32,7 +65,31 @@ export const seoAgent = {
         data: { currentStage: 'seo' },
       });
 
-      const totalDuration = project.scenes.reduce((acc, s) => acc + (s.duration || 5), 0);
+      // Prefer exact frame-locked .srt cue durations from the latest render if available & matching
+      let srtDurations: number[] = [];
+      const latestSubAsset = project.assets?.[0];
+      if (latestSubAsset) {
+        const subLocal = latestSubAsset.localPath && fs.existsSync(latestSubAsset.localPath)
+          ? latestSubAsset.localPath
+          : resolveAssetLocalPath(latestSubAsset.url);
+        if (subLocal) {
+          const parsed = getSrtSceneDurations(subLocal);
+          if (parsed.length === project.scenes.length) {
+            srtDurations = parsed;
+          }
+        }
+      }
+
+      const syncedScenes = project.scenes.map((s, idx) => ({
+        sceneNumber: s.sceneNumber,
+        narrationText: s.narrationText,
+        visualPrompt: s.visualPrompt,
+        cameraMovement: s.cameraMovement || '',
+        transition: s.transition || '',
+        durationSeconds: srtDurations[idx] ?? s.duration ?? 5,
+      }));
+
+      const totalDuration = syncedScenes.reduce((acc, s) => acc + s.durationSeconds, 0);
       const llm = await getLLMProvider('SEO');
       const seoData = await llm.generateSeoMetadata({
         topic: project.topic,
@@ -41,14 +98,7 @@ export const seoAgent = {
         script: {
           title: project.title,
           hook: project.researchNotes || '',
-          scenes: project.scenes.map((s) => ({
-            sceneNumber: s.sceneNumber,
-            narrationText: s.narrationText,
-            visualPrompt: s.visualPrompt,
-            cameraMovement: s.cameraMovement || '',
-            transition: s.transition || '',
-            durationSeconds: s.duration || 5,
-          })),
+          scenes: syncedScenes,
           callToAction: 'Subscribe for more videos',
           totalEstimatedDuration: totalDuration,
         },

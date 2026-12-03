@@ -2,6 +2,11 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { LLMProvider, ResearchResult, ScriptResult } from '../interfaces.js';
 import { logger } from '../../utils/logger.js';
 import { safeParseJson } from '../../utils/json.util.js';
+import {
+  buildChapterPlan,
+  buildChapterPromptBlock,
+  assembleSeoDescription,
+} from '../../utils/chapter.util.js';
 
 export class GeminiProvider implements LLMProvider {
   name = 'Google Gemini';
@@ -261,21 +266,12 @@ Return a valid JSON object matching this exact schema:
           ? `CRITICAL LANGUAGE REQUIREMENT: All titles, description, and thumbnailTextIdeas MUST be written in "${params.language}".`
           : ``;
 
-      let cumulativeSec = 0;
-      const timelineLines: string[] = [];
-      if (params.script.scenes && params.script.scenes.length > 0) {
-        for (const s of params.script.scenes) {
-          const mins = Math.floor(cumulativeSec / 60);
-          const secs = Math.floor(cumulativeSec % 60);
-          const formatted = `${mins}:${secs.toString().padStart(2, '0')}`;
-          timelineLines.push(`${formatted} - Scene ${s.sceneNumber}: ${s.narrationText ? s.narrationText.substring(0, 60).replace(/\n/g, ' ') : ''}`);
-          cumulativeSec += (s.durationSeconds || 5);
-        }
-      }
-      const totalDurSec = params.script.totalEstimatedDuration || cumulativeSec;
-      const totalMins = Math.floor(totalDurSec / 60);
-      const totalSecs = Math.floor(totalDurSec % 60);
-      const formattedTotal = `${totalMins}:${totalSecs.toString().padStart(2, '0')}`;
+      const plan = buildChapterPlan(
+        params.script.scenes || [],
+        params.script.totalEstimatedDuration
+      );
+      const chapterPromptBlock = buildChapterPromptBlock(plan);
+      const chapterCount = plan.slots.length;
 
       const prompt = `You are a YouTube SEO Master.
 Generate hyper-optimized YouTube metadata for this video:
@@ -284,35 +280,39 @@ Category: "${params.category}"
 Script Title: "${params.script.title}"
 Script Hook: "${params.script.hook}"
 ${params.language ? `Language: "${params.language}"` : ''}
-Exact Video Duration: ${formattedTotal} (${Math.round(totalDurSec)} seconds)
+Exact Video Duration: ${plan.formattedTotal} (${Math.round(plan.totalDurationSec)} seconds)
 
-SCENE TIMELINE & ACCURATE START TIMES:
-${timelineLines.slice(0, 35).join('\n')}
+FULL VIDEO CHAPTER SECTIONS (ALL SCENES & EXACT START TIMES):
+${chapterPromptBlock}
 
 ${languageDirective}
 
 CRITICAL CHAPTER / TIMESTAMP INSTRUCTIONS:
-- The video duration is ONLY ${formattedTotal}.
-- NEVER invent, extrapolate, or generate timestamps exceeding ${formattedTotal}.
-- In the "description", provide 5 to 7 clean YouTube chapters with engaging titles.
-- The first chapter MUST start at 0:00.
-- All chapter timestamps MUST match actual scene start times from the timeline above (e.g. 0:00, 0:13, etc.) and stay strictly under ${formattedTotal}.
-- Example Chapter Format:
-  0:00 - Chapter Title
-  0:13 - Chapter Title
-  ...
+- Do NOT invent or change any timestamps. The exact chapter timestamps are already locked above.
+- Return "chapterTitles" as an array of EXACTLY ${chapterCount} concise, engaging chapter titles corresponding 1-to-1 with Chapter 1 through Chapter ${chapterCount} above.
+- Do NOT put numbers or timestamps inside "chapterTitles" (just the clean title text for each section).
+- In "description", write an SEO-rich hook, concise summary, and call to action (do NOT manually invent timestamps; they will be inserted automatically).
 
 Return valid JSON with:
 {
   "titles": string[] (5 high-CTR title variations under 80 characters, avoiding spammy clickbait),
-  "description": string (SEO-rich description including the exact timestamps/chapters strictly under ${formattedTotal}, hook, summary, and call to action),
-  "tags": string[] (15-20 relevant comma-separated YouTube tags),
+  "description": string (SEO-rich description with hook, summary, and call to action),
+  "chapterTitles": string[] (exact ${chapterCount} engaging chapter titles matching Chapter 1..${chapterCount} above, without timestamps),
+  "tags": string[] (15-20 relevant YouTube tags),
   "hashtags": string[] (5 trending hashtags starting with #),
   "thumbnailTextIdeas": string[] (4 punchy 2-4 word phrases to put on the thumbnail image)
 }`;
 
       const rawText = await this.executeWithModelFallback(prompt);
-      return safeParseJson(rawText);
+      const parsed = safeParseJson<any>(rawText);
+
+      return {
+        titles: Array.isArray(parsed?.titles) ? parsed.titles : [params.script.title || params.topic],
+        description: assembleSeoDescription(parsed?.description || '', plan, parsed?.chapterTitles),
+        tags: Array.isArray(parsed?.tags) ? parsed.tags : [],
+        hashtags: Array.isArray(parsed?.hashtags) ? parsed.hashtags : [],
+        thumbnailTextIdeas: Array.isArray(parsed?.thumbnailTextIdeas) ? parsed.thumbnailTextIdeas : [],
+      };
     } catch (err) {
       logger.error('Gemini generateSeoMetadata error:', err);
       throw err;

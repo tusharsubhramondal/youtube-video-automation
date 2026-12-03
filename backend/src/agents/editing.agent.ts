@@ -249,7 +249,13 @@ export const editingAgent = {
         });
 
         const probedNormDur = await probeMediaDuration(normClipPath);
-        actualClipDurations.push(probedNormDur > 0 ? probedNormDur : sceneDuration);
+        const actualDur = probedNormDur > 0 ? Math.round(probedNormDur * 1000) / 1000 : sceneDuration;
+        actualClipDurations.push(actualDur);
+        scene.duration = actualDur;
+        await prisma.videoScene.update({
+          where: { id: scene.id },
+          data: { duration: actualDur },
+        }).catch(() => {});
       }
 
       const totalActualDuration = actualClipDurations.reduce((acc, d) => acc + d, 0);
