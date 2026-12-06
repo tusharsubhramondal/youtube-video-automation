@@ -276,5 +276,52 @@ export const automationService = {
   },
 };
 
+export interface StudioGeneratedImage {
+  id: string;
+  filename: string;
+  url: string;
+  prompt: string;
+  rawPrompt: string;
+  style: string;
+  aspectRatio: string;
+  width: number;
+  height: number;
+  steps: number;
+  model: string;
+  fileSizeBytes: number;
+  createdAt: string;
+}
+
+export const imageGeneratorService = {
+  getStatus: async (): Promise<{
+    isConfigured: boolean;
+    provider: string;
+    model: string;
+    presets: { ratio: string; width: number; height: number }[];
+  }> => {
+    const res = await api.get('/image-generator/status');
+    return res.data.data;
+  },
+  getHistory: async (): Promise<StudioGeneratedImage[]> => {
+    const res = await api.get('/image-generator/history');
+    return res.data.data;
+  },
+  generateImage: async (payload: {
+    prompt: string;
+    aspectRatio: string;
+    customWidth?: number;
+    customHeight?: number;
+    style?: string;
+    steps?: number;
+  }): Promise<StudioGeneratedImage> => {
+    const res = await api.post('/image-generator/generate', payload);
+    return res.data.data;
+  },
+  deleteImage: async (id: string) => {
+    const res = await api.delete(`/image-generator/${id}`);
+    return res.data;
+  },
+};
+
 export default api;
 

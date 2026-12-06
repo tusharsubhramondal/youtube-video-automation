@@ -20,6 +20,7 @@ import settingsRoutes from './routes/settings.routes.js';
 import voiceRoutes from './routes/voice.routes.js';
 import metaRoutes from './routes/meta.routes.js';
 import automationRoutes from './routes/automation.routes.js';
+import imageGeneratorRoutes from './routes/image-generator.routes.js';
 
 // Fix for BigInt JSON serialization in Express/Prisma
 (BigInt.prototype as any).toJSON = function () {
@@ -57,6 +58,7 @@ app.use('/api/renders', renderRoutes);
 app.use('/api/youtube', youtubeRoutes);
 app.use('/api/meta', metaRoutes);
 app.use('/api/automation', automationRoutes);
+app.use('/api/image-generator', imageGeneratorRoutes);
 app.use('/api/settings', settingsRoutes);
 
 // Error Handler Middleware

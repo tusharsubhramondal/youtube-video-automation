@@ -19,6 +19,7 @@ import { ProviderSettings } from './pages/ProviderSettings';
 import { AppSettings } from './pages/AppSettings';
 import { DailyAutomation } from './pages/DailyAutomation';
 import { SocialSettings } from './pages/SocialSettings';
+import { ImageGenerator } from './pages/ImageGenerator';
 
 export const App: React.FC = () => {
   return (
@@ -52,6 +53,7 @@ export const App: React.FC = () => {
 
             {/* Daily Autopilot & Reels Factory */}
             <Route path="automation" element={<DailyAutomation />} />
+            <Route path="image-generator" element={<ImageGenerator />} />
 
             {/* Integrations & Settings */}
             <Route path="youtube" element={<YouTubeIntegration />} />

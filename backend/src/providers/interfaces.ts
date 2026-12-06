@@ -61,9 +61,10 @@ export interface LLMProvider {
 
 export interface ImageGenerationOptions {
   prompt: string;
-  aspectRatio: '16:9' | '9:16' | '1:1';
+  aspectRatio: string;
   style?: string;
   model?: string;
+  steps?: number;
   outputPath: string;
 }
 

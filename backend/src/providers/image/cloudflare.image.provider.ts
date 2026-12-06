@@ -67,11 +67,16 @@ export class CloudflareImageProvider implements ImageProvider {
     logger.info(`[CloudflareAI] Synthesizing image with model "${model}" for prompt: "${options.prompt.substring(0, 50)}..."`);
 
     try {
+      const payload: Record<string, any> = {
+        prompt: options.prompt.substring(0, 2048),
+      };
+      if (typeof options.steps === 'number' && options.steps >= 1) {
+        payload.steps = Math.min(8, Math.max(1, Math.round(options.steps)));
+      }
+
       const response = await axios.post(
         endpoint,
-        {
-          prompt: options.prompt,
-        },
+        payload,
         {
           headers: {
             Authorization: `Bearer ${creds.apiToken}`,

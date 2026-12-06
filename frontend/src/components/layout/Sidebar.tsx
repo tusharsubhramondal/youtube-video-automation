@@ -15,6 +15,7 @@ import {
   Settings,
   Sparkles,
   Flame,
+  Wand2,
   ChevronDown,
   ChevronRight,
 } from 'lucide-react';
@@ -56,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentProjectId }) => {
       isHot: true,
     },
     { label: 'Video Projects', path: '/projects', icon: Video },
+    { label: 'AI Image Studio', path: '/image-generator', icon: Wand2 },
     {
       label: 'AI Agent Monitor',
       path: currentProjectId ? `/project/${currentProjectId}/agents` : '/agents',
