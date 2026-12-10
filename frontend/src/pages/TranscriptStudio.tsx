@@ -14,11 +14,15 @@ import {
   Smartphone,
   Monitor,
   Square,
+  Copy,
+  Check,
+  Hash,
 } from 'lucide-react';
 import {
   transcriptStudioService,
   OutroChannel,
   TranscriptJobState,
+  TranscriptSocialMetadata,
   TranscriptVideoItem,
 } from '../services/api';
 import { Card } from '../components/common/Card';
@@ -60,12 +64,27 @@ export const TranscriptStudio: React.FC = () => {
   const [bgmVolume, setBgmVolume] = useState<number>(0.25);
   const [isUploadingBgm, setIsUploadingBgm] = useState(false);
 
+  // Post-render Audio / Music Remix controls for activeVideo
+  const [remixMusicUrl, setRemixMusicUrl] = useState<string | null>(null);
+  const [remixMusicName, setRemixMusicName] = useState<string>('Soft Ambient Lofi Pad (Built-in)');
+  const [remixMusicDuration, setRemixMusicDuration] = useState<number | null>(null);
+  const [remixMode, setRemixMode] = useState<'mix' | 'replace'>('mix');
+  const [remixVolume, setRemixVolume] = useState<number>(0.2);
+  const [isUploadingRemixMusic, setIsUploadingRemixMusic] = useState(false);
+  const [isRemixing, setIsRemixing] = useState(false);
+
+  // On-demand Title, Description (<= 200 words) & Hashtags (<= 8)
+  const [socialMeta, setSocialMeta] = useState<TranscriptSocialMetadata | null>(null);
+  const [isGeneratingSocial, setIsGeneratingSocial] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+
   const [activeJob, setActiveJob] = useState<TranscriptJobState | null>(null);
   const [activeVideo, setActiveVideo] = useState<TranscriptVideoItem | null>(null);
   const [history, setHistory] = useState<TranscriptVideoItem[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const remixInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     loadHistory();
@@ -73,6 +92,10 @@ export const TranscriptStudio: React.FC = () => {
       if (pollRef.current) window.clearInterval(pollRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    setSocialMeta(activeVideo?.socialMetadata || null);
+  }, [activeVideo?.id, activeVideo?.socialMetadata]);
 
   const loadHistory = async () => {
     try {
@@ -173,12 +196,84 @@ export const TranscriptStudio: React.FC = () => {
     }
   };
 
+  const handleUploadRemixMusic = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsUploadingRemixMusic(true);
+    setErrorMsg(null);
+    try {
+      const uploaded = await transcriptStudioService.uploadBgm(file);
+      setRemixMusicUrl(uploaded.url);
+      setRemixMusicName(uploaded.originalName || uploaded.filename);
+      setRemixMusicDuration(uploaded.durationSeconds || null);
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to upload music file');
+    } finally {
+      setIsUploadingRemixMusic(false);
+    }
+  };
+
+  const handleApplyRemix = async (modeOverride?: 'mix' | 'replace' | 'restore') => {
+    if (!activeVideo) return;
+    setIsRemixing(true);
+    setErrorMsg(null);
+    try {
+      const updated = await transcriptStudioService.remixAudio(activeVideo.id, {
+        mode: modeOverride || remixMode,
+        musicUrl: remixMusicUrl,
+        musicVolume: remixVolume,
+      });
+      setActiveVideo(updated);
+      setHistory((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to remix audio');
+    } finally {
+      setIsRemixing(false);
+    }
+  };
+
+  const handleGenerateSocial = async () => {
+    const sourceTranscript = activeVideo?.transcript || transcript.trim();
+    if (!sourceTranscript) return;
+
+    setIsGeneratingSocial(true);
+    setErrorMsg(null);
+    try {
+      if (activeVideo) {
+        const updated = await transcriptStudioService.generateSocialMetadataForVideo(activeVideo.id, {
+          outroChannel: outroChannel !== 'none' ? outroChannel : activeVideo.outroChannel,
+        });
+        setActiveVideo(updated);
+        setHistory((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+        setSocialMeta(updated.socialMetadata || null);
+      } else {
+        const meta = await transcriptStudioService.generateSocialMetadataFromText({
+          transcript: sourceTranscript,
+          outroChannel,
+        });
+        setSocialMeta(meta);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to generate title, description & hashtags');
+    } finally {
+      setIsGeneratingSocial(false);
+    }
+  };
+
+  const handleCopyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(key);
+      window.setTimeout(() => setCopiedField((prev) => (prev === key ? null : prev)), 1800);
+    } catch { }
+  };
+
   const isRunning =
     activeJob !== null &&
     ['queued', 'planning', 'generating_images', 'stitching'].includes(activeJob.status);
 
   return (
-    <div className="w-full max-w-6xl space-y-6 pb-12">
+    <div className="w-full space-y-6 pb-12">
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2">
@@ -195,7 +290,6 @@ export const TranscriptStudio: React.FC = () => {
           size="sm"
           onClick={() => setTranscript(SAMPLE_BENGALI_TRANSCRIPT)}
         >
-          <Sparkles className="w-3.5 h-3.5 mr-1.5 text-amber-400" />
           Load Bengali Sample
         </Button>
       </div>
@@ -207,9 +301,9 @@ export const TranscriptStudio: React.FC = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left: Transcript Input & Options */}
-        <form onSubmit={handleGenerate} className="lg:col-span-7 space-y-5">
+        <form onSubmit={handleGenerate} className="lg:col-span-6 xl:col-span-5 space-y-5">
           <Card className="space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-2">
               <h3 className="text-base font-semibold text-white flex items-center gap-2">
@@ -243,11 +337,10 @@ export const TranscriptStudio: React.FC = () => {
                     key={r.id}
                     type="button"
                     onClick={() => setAspectRatio(r.id)}
-                    className={`p-3 rounded-xl border text-left transition-all flex items-center gap-2.5 ${
-                      active
-                        ? 'bg-brand-950/40 border-brand-500 text-white ring-1 ring-brand-500'
-                        : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:border-slate-700'
-                    }`}
+                    className={`p-3 rounded-xl border text-left transition-all flex items-center gap-2.5 ${active
+                      ? 'bg-brand-950/40 border-brand-500 text-white ring-1 ring-brand-500'
+                      : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:border-slate-700'
+                      }`}
                   >
                     <Icon className={`w-4 h-4 ${active ? 'text-brand-400' : 'text-slate-500'}`} />
                     <div>
@@ -273,11 +366,10 @@ export const TranscriptStudio: React.FC = () => {
                     key={opt.id}
                     type="button"
                     onClick={() => setStyle(opt.id)}
-                    className={`p-2.5 rounded-lg border text-left transition-all ${
-                      style === opt.id
-                        ? 'bg-brand-950/40 border-brand-500 text-white'
-                        : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:border-slate-700'
-                    }`}
+                    className={`p-2.5 rounded-lg border text-left transition-all ${style === opt.id
+                      ? 'bg-brand-950/40 border-brand-500 text-white'
+                      : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:border-slate-700'
+                      }`}
                   >
                     <div className="text-xs font-semibold text-white">{opt.label}</div>
                     <div className="text-[10px] text-slate-400 mt-0.5">{opt.desc}</div>
@@ -522,7 +614,6 @@ export const TranscriptStudio: React.FC = () => {
                 </>
               ) : (
                 <>
-                  <Film className="w-4 h-4 mr-2" />
                   Generate Images & Stitch Video
                 </>
               )}
@@ -530,8 +621,8 @@ export const TranscriptStudio: React.FC = () => {
           </Card>
         </form>
 
-        {/* Right: Live Progress & Video Player */}
-        <div className="lg:col-span-5 space-y-5">
+        {/* Center: Live Progress, Video Player & Recent History */}
+        <div className="lg:col-span-6 xl:col-span-4 space-y-5">
           {activeJob && isRunning && (
             <Card className="space-y-3 border-brand-500/40">
               <div className="flex items-center justify-between text-xs">
@@ -613,6 +704,115 @@ export const TranscriptStudio: React.FC = () => {
                   </a>
                 </div>
 
+                {/* Add / Mix Background Music without regenerating visuals */}
+                <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <Music className="w-4 h-4 text-brand-400" />
+                      <span>Add / Mix Background Music (Keeps Visuals)</span>
+                    </div>
+                    {activeVideo.hasOriginalAudioBackup && (
+                      <button
+                        type="button"
+                        onClick={() => handleApplyRemix('restore')}
+                        disabled={isRemixing}
+                        className="text-[11px] text-amber-300 hover:text-amber-200 underline disabled:opacity-50"
+                      >
+                        Restore Original Audio
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="text-[11px] text-slate-300 truncate max-w-[230px]">
+                      Track: <span className="font-medium text-white">{remixMusicName}</span>
+                      {remixMusicDuration ? ` (${remixMusicDuration}s)` : ''}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={remixInputRef}
+                        type="file"
+                        accept="audio/mpeg,audio/mp3,audio/wav,audio/ogg,audio/mp4"
+                        onChange={handleUploadRemixMusic}
+                        className="hidden"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => remixInputRef.current?.click()}
+                        disabled={isUploadingRemixMusic || isRemixing}
+                      >
+                        {isUploadingRemixMusic ? (
+                          <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5 mr-1" />
+                        )}
+                        Upload Music
+                      </Button>
+                      {remixMusicUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRemixMusicUrl(null);
+                            setRemixMusicDuration(null);
+                            setRemixMusicName('Soft Ambient Lofi Pad (Built-in)');
+                          }}
+                          className="text-[11px] text-slate-400 hover:text-white"
+                        >
+                          Use Lofi Pad
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                    <select
+                      value={remixMode}
+                      onChange={(e) => setRemixMode(e.target.value as 'mix' | 'replace')}
+                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:ring-2 focus:ring-brand-500"
+                    >
+                      <option value="mix">Mix under existing voice/audio</option>
+                      <option value="replace">Replace video audio completely</option>
+                    </select>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                        Vol: {Math.round(remixVolume * 100)}%
+                      </span>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        value={remixVolume}
+                        onChange={(e) => setRemixVolume(Number(e.target.value))}
+                        className="flex-1 accent-brand-500 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    onClick={() => handleApplyRemix()}
+                    disabled={isRemixing || isUploadingRemixMusic}
+                    className="w-full"
+                  >
+                    {isRemixing ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                        Mixing Audio into Video...
+                      </>
+                    ) : (
+                      <>
+                        Apply Music to Video
+                      </>
+                    )}
+                  </Button>
+                </div>
+
                 <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
                   {activeVideo.scenes.map((sc) => (
                     <div
@@ -655,11 +855,10 @@ export const TranscriptStudio: React.FC = () => {
                 {history.map((item) => (
                   <div
                     key={item.id}
-                    className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border cursor-pointer transition-colors ${
-                      activeVideo?.id === item.id
-                        ? 'bg-brand-950/30 border-brand-500/60'
-                        : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-                    }`}
+                    className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border cursor-pointer transition-colors ${activeVideo?.id === item.id
+                      ? 'bg-brand-950/30 border-brand-500/60'
+                      : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
+                      }`}
                     onClick={() => setActiveVideo(item)}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -693,6 +892,152 @@ export const TranscriptStudio: React.FC = () => {
               </div>
             </Card>
           )}
+        </div>
+
+        {/* Right Side Space: On-Demand Title, Description (<= 200 words) & Hashtags (<= 8) */}
+        <div className="lg:col-span-12 xl:col-span-3 space-y-5 xl:sticky xl:top-6">
+          <Card className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2.5 flex-wrap">
+              <div>
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Hash className="w-4 h-4 text-amber-400" />
+                  Title, Description &amp; Hashtags
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  ~200 words description &bull; max 8 hashtags
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                onClick={handleGenerateSocial}
+                disabled={isGeneratingSocial || (!activeVideo?.transcript && !transcript.trim())}
+                className="w-full sm:w-auto"
+              >
+                {isGeneratingSocial ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                    Generating...
+                  </>
+                ) : (
+                  <>
+                    {socialMeta ? 'Regenerate' : 'Generate Post Details'}
+                  </>
+                )}
+              </Button>
+            </div>
+
+            {socialMeta ? (
+              <div className="space-y-3 text-xs">
+                {/* Title */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-300">Title</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText('title', socialMeta.title)}
+                      className="inline-flex items-center gap-1 text-[11px] text-brand-400 hover:text-brand-300"
+                    >
+                      {copiedField === 'title' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      {copiedField === 'title' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={socialMeta.title}
+                    onChange={(e) => setSocialMeta({ ...socialMeta, title: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:ring-1 focus:ring-brand-500"
+                  />
+                </div>
+
+                {/* Description */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-300">
+                      Description{' '}
+                      <span className="text-[10px] font-normal text-slate-400">
+                        ({socialMeta.description.trim() ? socialMeta.description.trim().split(/\s+/).length : 0} / 200 words)
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText('desc', socialMeta.description)}
+                      className="inline-flex items-center gap-1 text-[11px] text-brand-400 hover:text-brand-300"
+                    >
+                      {copiedField === 'desc' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      {copiedField === 'desc' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <textarea
+                    rows={9}
+                    value={socialMeta.description}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSocialMeta({
+                        ...socialMeta,
+                        description: val,
+                        wordCount: val.trim() ? val.trim().split(/\s+/).length : 0,
+                      });
+                    }}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs text-white leading-relaxed focus:ring-1 focus:ring-brand-500"
+                  />
+                </div>
+
+                {/* Hashtags */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-300">
+                      Hashtags{' '}
+                      <span className="text-[10px] font-normal text-slate-400">
+                        ({socialMeta.hashtags.length} / 8 max)
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText('tags', socialMeta.hashtags.join(' '))}
+                      className="inline-flex items-center gap-1 text-[11px] text-brand-400 hover:text-brand-300"
+                    >
+                      {copiedField === 'tags' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      {copiedField === 'tags' ? 'Copied' : 'Copy Hashtags'}
+                    </button>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-brand-300 font-mono leading-relaxed break-words">
+                    {socialMeta.hashtags.join(' ')}
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    handleCopyText(
+                      'all',
+                      `${socialMeta.description}\n\n${socialMeta.hashtags.join(' ')}`
+                    )
+                  }
+                  className="w-full"
+                >
+                  {copiedField === 'all' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
+                      Copied Description + Hashtags!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 mr-1.5" />
+                      Copy Description + Hashtags
+                    </>
+                  )}
+                </Button>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 py-2">
+                Click <strong className="text-slate-300">Generate Post Details</strong> whenever you need a ready-to-post Title, ~200-word Description, and up to 8 Hashtags for {activeVideo ? 'this video' : 'your pasted transcript'}.
+              </p>
+            )}
+          </Card>
         </div>
       </div>
     </div>

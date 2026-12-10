@@ -59,6 +59,14 @@ const OUTRO_CHANNEL_CONFIGS: Record<
   },
 };
 
+export interface TranscriptSocialMetadata {
+  title: string;
+  description: string;
+  hashtags: string[];
+  wordCount: number;
+  generatedAt: string;
+}
+
 export interface TranscriptVideoItem {
   id: string;
   title: string;
@@ -77,6 +85,8 @@ export interface TranscriptVideoItem {
   outroChannel?: OutroChannel;
   bgmUrl?: string | null;
   bgmVolume: number;
+  hasOriginalAudioBackup?: boolean;
+  socialMetadata?: TranscriptSocialMetadata;
   totalDuration: number;
   videoUrl: string;
   thumbnailUrl?: string;
@@ -666,13 +676,26 @@ export function buildAssSubtitles(params: {
   return lines.join('\n');
 }
 
-function probeMediaDuration(filePath: string): Promise<number> {
+function probeMediaInfo(filePath: string): Promise<{ duration: number; hasAudio: boolean }> {
   return new Promise((resolve) => {
     ffmpeg.ffprobe(filePath, (err, meta) => {
-      if (err) resolve(0);
-      else resolve(Number(meta?.format?.duration || 0));
+      if (err) {
+        resolve({ duration: 0, hasAudio: false });
+      } else {
+        const hasAudio = Array.isArray(meta?.streams)
+          ? meta.streams.some((s: any) => s.codec_type === 'audio')
+          : false;
+        resolve({
+          duration: Number(meta?.format?.duration || 0),
+          hasAudio,
+        });
+      }
     });
   });
+}
+
+function probeMediaDuration(filePath: string): Promise<number> {
+  return probeMediaInfo(filePath).then((info) => info.duration);
 }
 
 async function synthesizeAlignedVoiceover(params: {
@@ -1518,6 +1541,414 @@ router.post('/generate', (req: Request, res: Response) => {
   });
 
   res.status(202).json({ success: true, data: initialJob });
+});
+
+router.post('/:id/remix-audio', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    const {
+      mode = 'mix',
+      musicUrl = null,
+      musicVolume = 0.2,
+    } = (req.body || {}) as {
+      mode?: 'mix' | 'replace' | 'restore';
+      musicUrl?: string | null;
+      musicVolume?: number;
+    };
+
+    const history = readHistory();
+    const targetIdx = history.findIndex((h) => h.id === id);
+    if (targetIdx === -1) {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+
+    const target = history[targetIdx];
+    const safeId = path.basename(id);
+    const { dir } = getStoragePaths();
+    const jobDir = path.join(dir, safeId);
+    const videoFilename = `${safeId}.mp4`;
+    const videoPath = path.join(jobDir, videoFilename);
+
+    if (!fs.existsSync(videoPath)) {
+      return res.status(404).json({ success: false, error: 'Rendered MP4 file not found on disk' });
+    }
+
+    const { duration: videoDur, hasAudio } = await probeMediaInfo(videoPath);
+    if (!videoDur || videoDur <= 0.1) {
+      return res.status(400).json({ success: false, error: 'Could not read video duration' });
+    }
+
+    const backupAudioPath = path.join(jobDir, 'original_audio_backup.wav');
+
+    // Preserve the pristine pre-remix audio once so users can re-adjust BGM level cleanly or restore.
+    if (hasAudio && !fs.existsSync(backupAudioPath)) {
+      await new Promise<void>((resolve, reject) => {
+        ffmpeg(videoPath)
+          .noVideo()
+          .outputOptions(['-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2'])
+          .output(backupAudioPath)
+          .on('end', () => resolve())
+          .on('error', (err) => reject(err))
+          .run();
+      });
+    }
+
+    const safeMode: 'mix' | 'replace' | 'restore' =
+      mode === 'restore' ? 'restore' : mode === 'replace' || !fs.existsSync(backupAudioPath) ? 'replace' : 'mix';
+
+    if (safeMode === 'restore' && !fs.existsSync(backupAudioPath)) {
+      return res.status(400).json({ success: false, error: 'No original audio backup found to restore' });
+    }
+
+    const cleanMusicUrl = typeof musicUrl === 'string' && musicUrl.trim() ? musicUrl.split('?')[0].trim() : null;
+    const resolvedMusicPath = cleanMusicUrl ? resolveAssetLocalPath(cleanMusicUrl) : null;
+    if (cleanMusicUrl && (!resolvedMusicPath || !fs.existsSync(resolvedMusicPath))) {
+      return res.status(400).json({ success: false, error: 'Uploaded music file not found on disk' });
+    }
+
+    const safeVol = Math.min(1, Math.max(0, Number(musicVolume ?? 0.2)));
+    const tempOutPath = path.join(jobDir, `remixed_${Date.now()}.mp4`);
+    const fadeOutStart = Math.max(0, videoDur - 1.2).toFixed(3);
+
+    await new Promise<void>((resolve, reject) => {
+      let cmd = ffmpeg().input(videoPath);
+
+      if (safeMode === 'restore') {
+        cmd = cmd
+          .input(backupAudioPath)
+          .outputOptions([
+            '-map',
+            '0:v:0',
+            '-map',
+            '1:a:0',
+            '-c:v',
+            'copy',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '192k',
+            '-t',
+            `${videoDur.toFixed(3)}`,
+            '-movflags',
+            '+faststart',
+          ]);
+      } else {
+        const hasCustomMusic = Boolean(resolvedMusicPath && fs.existsSync(resolvedMusicPath));
+        const lowpass = hasCustomMusic ? '' : ',lowpass=f=480';
+
+        if (safeMode === 'mix') {
+          cmd = cmd.input(backupAudioPath);
+          if (hasCustomMusic) {
+            cmd = cmd.input(resolvedMusicPath!).inputOptions(['-stream_loop', '-1']);
+          } else {
+            cmd = cmd
+              .input(
+                `aevalsrc=0.04*sin(2*PI*174.61*t)+0.03*sin(2*PI*220*t)+0.025*sin(2*PI*261.63*t)+0.02*sin(2*PI*329.63*t):d=${videoDur}`
+              )
+              .inputFormat('lavfi');
+          }
+          cmd = cmd
+            .complexFilter([
+              '[1:a]volume=1.0,apad[orig]',
+              `[2:a]volume=${safeVol}${lowpass},afade=t=in:st=0:d=0.6,afade=t=out:st=${fadeOutStart}:d=1.2[bgm]`,
+              '[orig][bgm]amix=inputs=2:duration=first:dropout_transition=2,volume=1.8[aout]',
+            ])
+            .outputOptions([
+              '-map',
+              '0:v:0',
+              '-map',
+              '[aout]',
+              '-c:v',
+              'copy',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '192k',
+              '-t',
+              `${videoDur.toFixed(3)}`,
+              '-movflags',
+              '+faststart',
+            ]);
+        } else {
+          // replace mode
+          if (hasCustomMusic) {
+            cmd = cmd.input(resolvedMusicPath!).inputOptions(['-stream_loop', '-1']);
+          } else {
+            cmd = cmd
+              .input(
+                `aevalsrc=0.04*sin(2*PI*174.61*t)+0.03*sin(2*PI*220*t)+0.025*sin(2*PI*261.63*t)+0.02*sin(2*PI*329.63*t):d=${videoDur}`
+              )
+              .inputFormat('lavfi');
+          }
+          cmd = cmd
+            .complexFilter([
+              `[1:a]volume=${safeVol}${lowpass},afade=t=in:st=0:d=0.5,afade=t=out:st=${fadeOutStart}:d=1.0[aout]`,
+            ])
+            .outputOptions([
+              '-map',
+              '0:v:0',
+              '-map',
+              '[aout]',
+              '-c:v',
+              'copy',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '192k',
+              '-t',
+              `${videoDur.toFixed(3)}`,
+              '-movflags',
+              '+faststart',
+            ]);
+        }
+      }
+
+      cmd
+        .output(tempOutPath)
+        .on('end', () => resolve())
+        .on('error', (err, _stdout, stderr) => {
+          logger.error('[TranscriptStudio] Audio remix FFmpeg error:', stderr || err.message);
+          reject(new Error(`Audio remix failed: ${err.message}`));
+        })
+        .run();
+    });
+
+    // Atomically replace main MP4 so Download MP4 & history serve the updated file cleanly
+    fs.renameSync(tempOutPath, videoPath);
+
+    const updatedItem: TranscriptVideoItem = {
+      ...target,
+      bgmUrl: safeMode === 'restore' ? target.bgmUrl : cleanMusicUrl,
+      bgmVolume: safeMode === 'restore' ? target.bgmVolume : safeVol,
+      hasOriginalAudioBackup: fs.existsSync(backupAudioPath),
+      videoUrl: `/uploads/transcript-studio/${safeId}/${videoFilename}?v=${Date.now()}`,
+    };
+    history[targetIdx] = updatedItem;
+    writeHistory(history);
+
+    res.json({ success: true, data: updatedItem });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).filter(Boolean).length;
+}
+
+export function enforceDescriptionWordLimit(rawText: string, maxWords = 200): string {
+  // Remove trailing hashtag lines if the LLM placed hashtags inside description
+  const withoutHashtags = rawText
+    .replace(/(^|\s)#[\p{L}\p{N}_]+/gu, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  const words = withoutHashtags.split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return withoutHashtags;
+
+  const sliced = words.slice(0, maxWords).join(' ');
+  const lastSentenceEnd = Math.max(
+    sliced.lastIndexOf('।'),
+    sliced.lastIndexOf('.'),
+    sliced.lastIndexOf('!'),
+    sliced.lastIndexOf('?')
+  );
+  if (lastSentenceEnd > Math.floor(sliced.length * 0.65)) {
+    return sliced.slice(0, lastSentenceEnd + 1).trim();
+  }
+  return sliced.trim();
+}
+
+export function sanitizeSocialHashtags(
+  rawTags: unknown,
+  outroChannel?: OutroChannel,
+  maxTags = 8
+): string[] {
+  const rawList: string[] = Array.isArray(rawTags)
+    ? rawTags.map((t) => String(t || ''))
+    : typeof rawTags === 'string'
+      ? rawTags.split(/[\s,]+/)
+      : [];
+
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+
+  const pushTag = (raw: string) => {
+    const bare = raw.replace(/^#+/, '').replace(/[^\p{L}\p{N}_]/gu, '').trim();
+    if (!bare || bare.length < 2) return;
+    const key = bare.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    cleaned.push(`#${bare}`);
+  };
+
+  for (const item of rawList) {
+    pushTag(item);
+    if (cleaned.length >= maxTags) break;
+  }
+
+  // Fill remaining slots with clean channel/genre defaults if too few returned
+  const defaults =
+    outroChannel === 'rongintoon'
+      ? ['#rongintoon', '#banglacartoon', '#bengalicomedy', '#funnyreels', '#banglagolpo', '#storytelling', '#cartoonstory', '#reelsbangla']
+      : outroChannel === 'fisfisbangla'
+        ? ['#fisfisbangla', '#bengaliaudiostory', '#banglagolpo', '#banglastory', '#nightstory', '#audiostory', '#banglareels', '#emotionalstory']
+        : ['#banglastory', '#banglagolpo', '#audiostory', '#bengalireels', '#storytelling', '#bengalicontent', '#reels', '#viralbangla'];
+
+  for (const d of defaults) {
+    if (cleaned.length >= Math.min(maxTags, 6)) break;
+    pushTag(d);
+  }
+
+  return cleaned.slice(0, maxTags);
+}
+
+async function generateSocialMetadataFromTranscript(params: {
+  transcript: string;
+  currentTitle?: string;
+  outroChannel?: OutroChannel;
+}): Promise<TranscriptSocialMetadata> {
+  const parsed = parseTimestampedTranscript(params.transcript, {
+    respectTimestamps: true,
+    stripRomanized: true,
+  });
+  const storyText = (parsed.cleanedTranscript || params.transcript).trim();
+  const channelLabel =
+    params.outroChannel === 'rongintoon'
+      ? 'রঙিনটুন (RonginToon - Bangla Cartoon & Comedy Stories)'
+      : params.outroChannel === 'fisfisbangla'
+        ? 'ফিসফিস (@fisfisbangla - Bengali Confession, Mystery & Emotional Audio Stories)'
+        : 'Bengali / Multilingual Storytelling Video';
+
+  let rawTitle = '';
+  let rawDescription = '';
+  let rawHashtags: unknown = [];
+
+  try {
+    const llm = await getLLMProvider('SCRIPT');
+    if (llm.generateText) {
+      const prompt = `You are a social media growth copywriter for Facebook Reels & YouTube.
+Create a catchy Title, an engaging Description (~190-200 words, MUST NOT exceed 200 words), and up to 8 Hashtags for this video transcript.
+
+CHANNEL / STYLE CONTEXT:
+${channelLabel}
+
+STORY TRANSCRIPT:
+"""
+${storyText.slice(0, 4000)}
+"""
+
+STRICT OUTPUT RULES:
+1. "title": Catchy, high-CTR title matching the transcript's language (Bengali if transcript is Bengali, etc.), under 90 characters.
+2. "description": Engaging, natural post caption/description in the transcript's primary language summarizing the hook without spoiling the ending, asking viewers to comment/like/share/follow. Write close to 190-200 words and STRICTLY <= 200 words. Do NOT put any #hashtags inside "description".
+3. "hashtags": Array of 6 to 8 relevant hashtags ONLY (STRICTLY <= 8 items, no spaces inside tags, each starting with #).
+
+Return ONLY valid JSON:
+{
+  "title": string,
+  "description": string,
+  "hashtags": string[]
+}`;
+      const raw = await llm.generateText(prompt);
+      const parsedJson = safeParseJson<any>(raw);
+      if (parsedJson && typeof parsedJson === 'object') {
+        rawTitle = String(parsedJson.title || '').trim();
+        rawDescription = String(parsedJson.description || '').trim();
+        rawHashtags = parsedJson.hashtags;
+      }
+    }
+  } catch (err: any) {
+    logger.warn(`[TranscriptStudio] Social metadata LLM failed, using fallback: ${err.message}`);
+  }
+
+  // Clean fallback if LLM failed or returned too short/empty text
+  if (!rawTitle) {
+    const firstLine = storyText.split(/\n+/).find((l) => l.trim().length > 3) || params.currentTitle || 'নতুন গল্প';
+    rawTitle = firstLine.trim().slice(0, 80);
+  }
+
+  if (countWords(rawDescription) < 20) {
+    const snippet = storyText.replace(/\s+/g, ' ').trim().split(/\s+/).slice(0, 145).join(' ');
+    const isBn = /[\u0980-\u09FF]/.test(storyText);
+    const cta = isBn
+      ? '\n\nপুরো গল্পটি কেমন লাগল কমেন্টে জানাতে ভুলবেন না! এমন আরও গল্প প্রতিদিন পেতে পেজটি ফলো, লাইক এবং বন্ধুদের সাথে শেয়ার করে পাশে থাকুন।'
+      : '\n\nLet us know your thoughts in the comments! Follow, like, and share for more daily stories.';
+    rawDescription = `${snippet}...${cta}`;
+  }
+
+  const finalDescription = enforceDescriptionWordLimit(rawDescription, 200);
+  const finalHashtags = sanitizeSocialHashtags(rawHashtags, params.outroChannel, 8);
+
+  return {
+    title: rawTitle,
+    description: finalDescription,
+    hashtags: finalHashtags,
+    wordCount: countWords(finalDescription),
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+router.post('/social-metadata', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { transcript, outroChannel, title } = (req.body || {}) as {
+      transcript?: string;
+      outroChannel?: OutroChannel;
+      title?: string;
+    };
+    if (!transcript || !transcript.trim()) {
+      return res.status(400).json({ success: false, error: 'Transcript is required' });
+    }
+    const socialMetadata = await generateSocialMetadataFromTranscript({
+      transcript: transcript.trim(),
+      currentTitle: title,
+      outroChannel,
+    });
+    res.json({ success: true, data: socialMetadata });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/social-metadata', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    const { transcript: bodyTranscript, outroChannel: bodyOutro } = (req.body || {}) as {
+      transcript?: string;
+      outroChannel?: OutroChannel;
+    };
+
+    const history = readHistory();
+    const targetIdx = history.findIndex((h) => h.id === id);
+    if (targetIdx === -1) {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+
+    const target = history[targetIdx];
+    const sourceTranscript = (bodyTranscript && bodyTranscript.trim()) || target.transcript;
+    if (!sourceTranscript) {
+      return res.status(400).json({ success: false, error: 'Transcript not available for this video' });
+    }
+
+    const socialMetadata = await generateSocialMetadataFromTranscript({
+      transcript: sourceTranscript,
+      currentTitle: target.title,
+      outroChannel: bodyOutro || target.outroChannel,
+    });
+
+    const updatedItem: TranscriptVideoItem = {
+      ...target,
+      socialMetadata,
+    };
+    history[targetIdx] = updatedItem;
+    writeHistory(history);
+
+    res.json({ success: true, data: updatedItem });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.delete('/:id', (req: Request, res: Response, next: NextFunction) => {

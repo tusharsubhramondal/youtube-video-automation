@@ -333,6 +333,14 @@ export interface TranscriptSceneItem {
 
 export type OutroChannel = 'none' | 'fisfisbangla' | 'rongintoon';
 
+export interface TranscriptSocialMetadata {
+  title: string;
+  description: string;
+  hashtags: string[];
+  wordCount: number;
+  generatedAt: string;
+}
+
 export interface TranscriptVideoItem {
   id: string;
   title: string;
@@ -351,6 +359,8 @@ export interface TranscriptVideoItem {
   outroChannel?: OutroChannel;
   bgmUrl?: string | null;
   bgmVolume: number;
+  hasOriginalAudioBackup?: boolean;
+  socialMetadata?: TranscriptSocialMetadata;
   totalDuration: number;
   videoUrl: string;
   thumbnailUrl?: string;
@@ -408,6 +418,32 @@ export const transcriptStudioService = {
     const res = await api.post('/transcript-studio/bgm', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
+    return res.data.data;
+  },
+  remixAudio: async (
+    id: string,
+    payload: {
+      mode: 'mix' | 'replace' | 'restore';
+      musicUrl?: string | null;
+      musicVolume?: number;
+    }
+  ): Promise<TranscriptVideoItem> => {
+    const res = await api.post(`/transcript-studio/${id}/remix-audio`, payload);
+    return res.data.data;
+  },
+  generateSocialMetadataForVideo: async (
+    id: string,
+    payload?: { transcript?: string; outroChannel?: OutroChannel }
+  ): Promise<TranscriptVideoItem> => {
+    const res = await api.post(`/transcript-studio/${id}/social-metadata`, payload || {});
+    return res.data.data;
+  },
+  generateSocialMetadataFromText: async (payload: {
+    transcript: string;
+    outroChannel?: OutroChannel;
+    title?: string;
+  }): Promise<TranscriptSocialMetadata> => {
+    const res = await api.post('/transcript-studio/social-metadata', payload);
     return res.data.data;
   },
   deleteVideo: async (id: string) => {
