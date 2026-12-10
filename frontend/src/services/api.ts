@@ -323,5 +323,94 @@ export const imageGeneratorService = {
   },
 };
 
+export interface TranscriptSceneItem {
+  sceneNumber: number;
+  captionText: string;
+  visualPrompt: string;
+  durationSeconds: number;
+  imageUrl?: string;
+}
+
+export interface TranscriptVideoItem {
+  id: string;
+  title: string;
+  transcript: string;
+  aspectRatio: '9:16' | '16:9' | '1:1';
+  width: number;
+  height: number;
+  style: string;
+  watermark: string;
+  captionPosition: 'center' | 'bottom';
+  transition: 'fade' | 'cut';
+  audioMode?: 'bgm' | 'tts';
+  voiceStyle?: string;
+  fitToAudio?: boolean;
+  includeOutro?: boolean;
+  bgmUrl?: string | null;
+  bgmVolume: number;
+  totalDuration: number;
+  videoUrl: string;
+  thumbnailUrl?: string;
+  scenes: TranscriptSceneItem[];
+  createdAt: string;
+}
+
+export interface TranscriptJobState {
+  id: string;
+  status: 'queued' | 'planning' | 'generating_images' | 'stitching' | 'completed' | 'failed';
+  progress: number;
+  message: string;
+  totalScenes: number;
+  completedScenes: number;
+  scenes: TranscriptSceneItem[];
+  result?: TranscriptVideoItem;
+  error?: string;
+}
+
+export const transcriptStudioService = {
+  getHistory: async (): Promise<TranscriptVideoItem[]> => {
+    const res = await api.get('/transcript-studio/history');
+    return res.data.data;
+  },
+  generate: async (payload: {
+    transcript: string;
+    aspectRatio: '9:16' | '16:9' | '1:1';
+    style: string;
+    secondsPerScene?: number | '';
+    respectTimestamps?: boolean;
+    stripRomanized?: boolean;
+    watermark?: string;
+    captionPosition: 'center' | 'bottom';
+    transition: 'fade' | 'cut';
+    audioMode?: 'bgm' | 'tts';
+    voiceStyle?: string;
+    fitToAudio?: boolean;
+    includeOutro?: boolean;
+    bgmUrl?: string | null;
+    bgmVolume: number;
+  }): Promise<TranscriptJobState> => {
+    const res = await api.post('/transcript-studio/generate', payload);
+    return res.data.data;
+  },
+  getJob: async (jobId: string): Promise<TranscriptJobState> => {
+    const res = await api.get(`/transcript-studio/jobs/${jobId}`);
+    return res.data.data;
+  },
+  uploadBgm: async (
+    file: File
+  ): Promise<{ url: string; filename: string; originalName: string; durationSeconds?: number }> => {
+    const formData = new FormData();
+    formData.append('audio', file);
+    const res = await api.post('/transcript-studio/bgm', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data.data;
+  },
+  deleteVideo: async (id: string) => {
+    const res = await api.delete(`/transcript-studio/${id}`);
+    return res.data;
+  },
+};
+
 export default api;
 

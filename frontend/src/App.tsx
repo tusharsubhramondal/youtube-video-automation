@@ -20,6 +20,7 @@ import { AppSettings } from './pages/AppSettings';
 import { DailyAutomation } from './pages/DailyAutomation';
 import { SocialSettings } from './pages/SocialSettings';
 import { ImageGenerator } from './pages/ImageGenerator';
+import { TranscriptStudio } from './pages/TranscriptStudio';
 
 export const App: React.FC = () => {
   return (
@@ -54,6 +55,7 @@ export const App: React.FC = () => {
             {/* Daily Autopilot & Reels Factory */}
             <Route path="automation" element={<DailyAutomation />} />
             <Route path="image-generator" element={<ImageGenerator />} />
+            <Route path="transcript-studio" element={<TranscriptStudio />} />
 
             {/* Integrations & Settings */}
             <Route path="youtube" element={<YouTubeIntegration />} />

@@ -1,0 +1,1494 @@
+import { Router, Request, Response, NextFunction } from 'express';
+import path from 'path';
+import fs from 'fs';
+import { getLLMProvider } from '../providers/llm/index.js';
+import { getImageProvider } from '../providers/image/index.js';
+import { CloudflareImageProvider } from '../providers/image/cloudflare.image.provider.js';
+import { EdgeTTSProvider } from '../providers/tts/edge.tts.provider.js';
+import { ffmpeg } from '../services/ffmpeg.service.js';
+import { upload } from '../middlewares/upload.middleware.js';
+import { config } from '../config/index.js';
+import { logger } from '../utils/logger.js';
+import { safeParseJson } from '../utils/json.util.js';
+import { resolveAssetLocalPath } from '../utils/storage.util.js';
+import {
+  renderCaptionPngOverlays,
+  renderOutroCardPng,
+  CaptionOverlaySpec,
+} from '../utils/caption-overlay.util.js';
+
+const router = Router();
+const cloudflareImageProvider = new CloudflareImageProvider();
+const edgeTtsProvider = new EdgeTTSProvider();
+
+export interface TranscriptSceneItem {
+  sceneNumber: number;
+  captionText: string;
+  visualPrompt: string;
+  durationSeconds: number;
+  imageUrl?: string;
+}
+
+export interface TranscriptVideoItem {
+  id: string;
+  title: string;
+  transcript: string;
+  aspectRatio: '9:16' | '16:9' | '1:1';
+  width: number;
+  height: number;
+  style: string;
+  watermark: string;
+  captionPosition: 'center' | 'bottom';
+  transition: 'fade' | 'cut';
+  audioMode?: 'bgm' | 'tts';
+  voiceStyle?: string;
+  fitToAudio?: boolean;
+  includeOutro?: boolean;
+  bgmUrl?: string | null;
+  bgmVolume: number;
+  totalDuration: number;
+  videoUrl: string;
+  thumbnailUrl?: string;
+  scenes: TranscriptSceneItem[];
+  createdAt: string;
+}
+
+export interface TranscriptJobState {
+  id: string;
+  status: 'queued' | 'planning' | 'generating_images' | 'stitching' | 'completed' | 'failed';
+  progress: number;
+  message: string;
+  totalScenes: number;
+  completedScenes: number;
+  scenes: TranscriptSceneItem[];
+  result?: TranscriptVideoItem;
+  error?: string;
+}
+
+const jobs = new Map<string, TranscriptJobState>();
+
+const ASPECT_CONFIGS: Record<
+  '9:16' | '16:9' | '1:1',
+  { renderW: number; renderH: number; genRatio: string }
+> = {
+  '9:16': { renderW: 1080, renderH: 1920, genRatio: '9:16' },
+  '16:9': { renderW: 1920, renderH: 1080, genRatio: '16:9' },
+  '1:1': { renderW: 1080, renderH: 1080, genRatio: '1:1' },
+};
+
+const STYLE_PROMPTS: Record<string, { label: string; suffix: string }> = {
+  lofi_anime: {
+    label: 'Warm Lofi Anime 2D',
+    suffix:
+      'warm lofi anime 2D illustration, twilight teal sky and golden sunset glow, emotional atmospheric lighting, dreamy cozy aesthetics, painterly digital art, clean composition, no text, no letters, no watermark',
+  },
+  modern_anime: {
+    label: 'Modern Anime',
+    suffix:
+      'modern Japanese anime illustration aesthetic, clean cel shading, expressive mood lighting, vibrant detailed scenery, no text, no watermark',
+  },
+  ink_explainer: {
+    label: 'Ink Explainer (Sketch)',
+    suffix:
+      'minimalist 2D hand-drawn black ink line-art sketch on clean off-white parchment paper, single warm red accent highlight, simple uncluttered background, no text',
+  },
+  cinematic: {
+    label: 'Cinematic Film',
+    suffix:
+      'cinematic movie still, volumetric warm lighting, shallow depth of field, 35mm film grain, moody emotional framing, no text',
+  },
+  photorealistic: {
+    label: 'Photorealistic 8K',
+    suffix:
+      'photorealistic 8k photography, golden hour natural lighting, crisp details, rich atmosphere, no text',
+  },
+};
+
+function getStoragePaths() {
+  const dir = path.join(config.storage.uploadDir, 'transcript-studio');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const historyFile = path.join(dir, 'history.json');
+  return { dir, historyFile };
+}
+
+function readHistory(): TranscriptVideoItem[] {
+  const { historyFile } = getStoragePaths();
+  if (!fs.existsSync(historyFile)) return [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(historyFile, 'utf-8'));
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item: TranscriptVideoItem) => {
+      if (!item?.videoUrl) return false;
+      const local = resolveAssetLocalPath(item.videoUrl);
+      return Boolean(local && fs.existsSync(local));
+    });
+  } catch {
+    return [];
+  }
+}
+
+function writeHistory(items: TranscriptVideoItem[]) {
+  const { historyFile } = getStoragePaths();
+  fs.writeFileSync(historyFile, JSON.stringify(items, null, 2), 'utf-8');
+}
+
+function escapeFfmpegPath(filePath: string): string {
+  return filePath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+}
+
+function formatAssTime(seconds: number): string {
+  const clamped = Math.max(0, seconds);
+  const h = Math.floor(clamped / 3600);
+  const m = Math.floor((clamped % 3600) / 60);
+  const s = Math.floor(clamped % 60);
+  const cs = Math.floor((clamped - Math.floor(clamped)) * 100);
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+function wrapCaptionForAss(text: string, maxChars: number): string {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    const next = current ? `${current} ${word}` : word;
+    if (next.length <= maxChars) {
+      current = next;
+    } else {
+      if (current) lines.push(current);
+      current = word;
+    }
+  }
+  if (current) lines.push(current);
+
+  return lines.join('\\N').replace(/[{}]/g, '');
+}
+
+function parseTimeToken(token: string): number | null {
+  const parts = token.trim().split(':').map((p) => Number(p));
+  if (parts.some((n) => Number.isNaN(n) || n < 0)) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+function stripRomanizedLines(text: string): string {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const nonEmpty = lines.map((l) => l.trim()).filter(Boolean);
+  const hasNonParenthesized = nonEmpty.some((l) => !/^\([^)]+\)$/.test(l));
+  if (!hasNonParenthesized) return text.trim();
+
+  const kept = lines.filter((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return true;
+    // Remove standalone parenthesized Latin/ASCII transliteration lines e.g. "(Ami jani...)"
+    if (/^\([\x20-\x7E]+\)$/.test(trimmed)) {
+      return false;
+    }
+    return true;
+  });
+  return kept.join('\n').trim();
+}
+
+export interface ParsedTranscriptInput {
+  hasTimestamps: boolean;
+  cleanedTranscript: string;
+  blocks: {
+    sceneNumber: number;
+    captionText: string;
+    contextText: string;
+    durationSeconds: number;
+  }[];
+}
+
+export function parseTimestampedTranscript(
+  transcript: string,
+  options: { respectTimestamps: boolean; stripRomanized: boolean }
+): ParsedTranscriptInput {
+  const normalized = transcript.replace(/\r\n/g, '\n');
+  const rawLines = normalized.split('\n');
+  const tsRegex = /^\s*\[?\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:–|—|-|to)\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*\]?\s*(.*)$/i;
+
+  const rawBlocks: { durationSeconds: number; bodyLines: string[] }[] = [];
+  let currentBlock: { durationSeconds: number; bodyLines: string[] } | null = null;
+
+  for (const line of rawLines) {
+    const match = line.match(tsRegex);
+    if (match) {
+      const startSec = parseTimeToken(match[1]);
+      const endSec = parseTimeToken(match[2]);
+      if (startSec !== null && endSec !== null && endSec > startSec) {
+        if (currentBlock) rawBlocks.push(currentBlock);
+        const inlineText = (match[3] || '').trim();
+        currentBlock = {
+          durationSeconds: Number(Math.max(1.5, endSec - startSec).toFixed(2)),
+          bodyLines: inlineText ? [inlineText] : [],
+        };
+        continue;
+      }
+    }
+    if (currentBlock && line.trim()) {
+      currentBlock.bodyLines.push(line.trim());
+    }
+  }
+  if (currentBlock) rawBlocks.push(currentBlock);
+
+  if (rawBlocks.length > 0 && options.respectTimestamps) {
+    const blocks = rawBlocks
+      .map((blk, idx) => {
+        const rawText = blk.bodyLines.join('\n').trim();
+        const captionText = (options.stripRomanized ? stripRomanizedLines(rawText) : rawText)
+          .replace(/\n+/g, ' ')
+          .trim();
+        return {
+          sceneNumber: idx + 1,
+          captionText,
+          contextText: rawText,
+          durationSeconds: blk.durationSeconds,
+        };
+      })
+      .filter((b) => b.captionText.length > 0);
+
+    if (blocks.length > 0) {
+      return {
+        hasTimestamps: true,
+        cleanedTranscript: blocks.map((b) => b.captionText).join('\n'),
+        blocks,
+      };
+    }
+  }
+
+  // Strip timestamp header lines when respectTimestamps is off or as cleanup
+  const withoutTimestamps = rawLines
+    .map((line) => {
+      const match = line.match(tsRegex);
+      if (match) {
+        const startSec = parseTimeToken(match[1]);
+        const endSec = parseTimeToken(match[2]);
+        if (startSec !== null && endSec !== null && endSec > startSec) {
+          return (match[3] || '').trim();
+        }
+      }
+      return line;
+    })
+    .join('\n');
+
+  const cleanedTranscript = options.stripRomanized
+    ? stripRomanizedLines(withoutTimestamps)
+    : withoutTimestamps.trim();
+
+  return {
+    hasTimestamps: false,
+    cleanedTranscript,
+    blocks: [],
+  };
+}
+
+function splitLongCaptionSegments(
+  captionText: string,
+  startTime: number,
+  endTime: number,
+  maxChars: number
+): { captionText: string; startTime: number; endTime: number }[] {
+  const clean = captionText.trim();
+  const totalDur = endTime - startTime;
+  if (clean.length <= maxChars * 2.5 || totalDur < 5.0) {
+    return [{ captionText: clean, startTime, endTime }];
+  }
+
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length < 6) {
+    return [{ captionText: clean, startTime, endTime }];
+  }
+
+  // Prefer a comma/clause boundary near the middle
+  const midChar = clean.length / 2;
+  let bestSplitIdx = Math.floor(words.length / 2);
+  let bestScore = Infinity;
+  let runningChars = 0;
+
+  for (let i = 0; i < words.length - 1; i++) {
+    runningChars += words[i].length + 1;
+    const dist = Math.abs(runningChars - midChar);
+    const hasPunct = /[,;।!?]$/.test(words[i]);
+    const score = hasPunct ? dist * 0.35 : dist;
+    if (i >= 2 && i <= words.length - 3 && score < bestScore) {
+      bestScore = score;
+      bestSplitIdx = i + 1;
+    }
+  }
+
+  const part1 = words.slice(0, bestSplitIdx).join(' ');
+  const part2 = words.slice(bestSplitIdx).join(' ');
+  const ratio = Math.min(0.68, Math.max(0.32, part1.length / (part1.length + part2.length)));
+  const midTime = startTime + totalDur * ratio;
+
+  return [
+    { captionText: part1, startTime, endTime: midTime - 0.08 },
+    { captionText: part2, startTime: midTime + 0.05, endTime },
+  ];
+}
+
+function splitTranscriptFallback(
+  transcript: string,
+  styleSuffix: string,
+  fixedDuration?: number
+): TranscriptSceneItem[] {
+  const rawLines = transcript
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  for (const line of rawLines) {
+    if (line.length <= 95) {
+      chunks.push(line);
+    } else {
+      const sentences = line
+        .split(/(?<=[।.!?])\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const s of sentences) {
+        chunks.push(s);
+      }
+    }
+  }
+
+  // Merge overly tiny lines or cap at 18 scenes to keep rendering fast
+  const merged: string[] = [];
+  for (const c of chunks) {
+    if (merged.length >= 18) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${c}`.trim();
+    } else if (c.length < 10 && merged.length > 0 && merged[merged.length - 1].length < 48) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${c}`.trim();
+    } else {
+      merged.push(c);
+    }
+  }
+
+  const finalChunks = merged.length > 0 ? merged : [transcript.trim().slice(0, 120)];
+  return finalChunks.map((captionText, idx) => {
+    const words = captionText.split(/\s+/).length;
+    const dur =
+      fixedDuration && fixedDuration > 0
+        ? fixedDuration
+        : Math.min(6.5, Math.max(3.5, Number((2.2 + words * 0.32).toFixed(1))));
+
+    return {
+      sceneNumber: idx + 1,
+      captionText,
+      visualPrompt: `Atmospheric emotional illustration scene ${idx + 1} depicting calm solitude, evening sky, warm golden light and twilight blue shadows, ${styleSuffix}`,
+      durationSeconds: dur,
+    };
+  });
+}
+
+async function planTranscriptScenes(
+  transcript: string,
+  styleKey: string,
+  options: {
+    fixedDuration?: number;
+    respectTimestamps: boolean;
+    stripRomanized: boolean;
+  }
+): Promise<{ title: string; scenes: TranscriptSceneItem[] }> {
+  const styleCfg = STYLE_PROMPTS[styleKey] || STYLE_PROMPTS.lofi_anime;
+  const parsedInput = parseTimestampedTranscript(transcript, {
+    respectTimestamps: options.respectTimestamps,
+    stripRomanized: options.stripRomanized,
+  });
+
+  // 1. Timestamp-driven mode: keep exact parsed block captions and durations
+  if (parsedInput.hasTimestamps && parsedInput.blocks.length > 0) {
+    const blocks = parsedInput.blocks.slice(0, 20);
+    let title = blocks[0].captionText.slice(0, 42);
+    const visualMap = new Map<number, string>();
+
+    try {
+      const llm = await getLLMProvider('SCRIPT');
+      if (llm.generateText) {
+        const blockListText = blocks
+          .map((b) => `Scene ${b.sceneNumber} (${b.durationSeconds}s): ${b.contextText}`)
+          .join('\n\n');
+        const prompt = `You are a visual director creating one English illustration prompt for each numbered transcript scene below.
+
+SCENES:
+${blockListText}
+
+TARGET VISUAL STYLE:
+${styleCfg.label} (${styleCfg.suffix})
+
+RULES:
+- Return exactly ${blocks.length} visual prompts matching Scene 1..${blocks.length}.
+- Each "visualPrompt" MUST BE IN ENGLISH, describing concrete emotional scenery, lighting, and characters fitting that scene, ending with: "${styleCfg.suffix}".
+- Suggest a short "title" (3-6 words) in the caption language.
+
+Return ONLY valid JSON:
+{
+  "title": string,
+  "scenes": [
+    { "sceneNumber": number, "visualPrompt": string }
+  ]
+}`;
+        const raw = await llm.generateText(prompt);
+        const parsed = safeParseJson<any>(raw);
+        if (parsed?.title) title = String(parsed.title).trim() || title;
+        const rawScenes = Array.isArray(parsed) ? parsed : parsed?.scenes;
+        if (Array.isArray(rawScenes)) {
+          rawScenes.forEach((s: any, idx: number) => {
+            const num = typeof s?.sceneNumber === 'number' ? s.sceneNumber : idx + 1;
+            const vp = String(s?.visualPrompt || '').trim();
+            if (vp) visualMap.set(num, vp);
+          });
+        }
+      }
+    } catch (err: any) {
+      logger.warn(`[TranscriptStudio] Timestamp visual prompt LLM fallback: ${err.message}`);
+    }
+
+    return {
+      title,
+      scenes: blocks.map((b) => ({
+        sceneNumber: b.sceneNumber,
+        captionText: b.captionText,
+        visualPrompt:
+          visualMap.get(b.sceneNumber) ||
+          `Atmospheric emotional illustration scene ${b.sceneNumber}, warm golden light and twilight shadows, ${styleCfg.suffix}`,
+        durationSeconds: b.durationSeconds,
+      })),
+    };
+  }
+
+  // 2. Standard free-text mode (cleaned of timestamps / Romanized transliteration if toggled)
+  const cleanText = parsedInput.cleanedTranscript || transcript.trim();
+  const fixedDuration = options.fixedDuration;
+
+  try {
+    const llm = await getLLMProvider('SCRIPT');
+    if (llm.generateText) {
+      const prompt = `You are a visual director turning a pasted transcript (which may be in Bengali, Hindi, English, or any language) into a scene-by-scene illustrated caption video.
+
+PASTED TRANSCRIPT:
+"""
+${cleanText}
+"""
+
+TARGET VISUAL STYLE:
+${styleCfg.label} (${styleCfg.suffix})
+
+STRICT RULES:
+1. Keep 100% of the pasted transcript's meaning and EXACT original words/language in "captionText" — NEVER translate, rewrite, or paraphrase the user's words! Split naturally into poetic/readable 1-to-2 line caption beats (roughly 5 to 16 words per beat, between 2 and 16 scenes total; if the user wrote separate short lines, follow their line breaks cleanly).
+2. For each scene, write a vivid "visualPrompt" ALWAYS IN ENGLISH describing a specific concrete visual setting, lighting, character pose or scenery that emotionally matches that exact line (e.g. a lone figure on a rooftop under starry twilight, rain reflecting orange streetlights, two silhouettes sitting by a warm lamp, etc.), ending with the style aesthetic: "${styleCfg.suffix}".
+3. Suggest a concise short "title" (3-6 words) in the transcript's language.
+4. Set "durationSeconds" between 3.5 and 6.0 based on reading pace.
+
+Return ONLY valid JSON:
+{
+  "title": string,
+  "scenes": [
+    {
+      "sceneNumber": number,
+      "captionText": string,
+      "visualPrompt": string,
+      "durationSeconds": number
+    }
+  ]
+}`;
+
+      const raw = await llm.generateText(prompt);
+      const parsed = safeParseJson<any>(raw);
+      const rawScenes = Array.isArray(parsed) ? parsed : parsed?.scenes;
+
+      if (Array.isArray(rawScenes) && rawScenes.length > 0) {
+        const scenes: TranscriptSceneItem[] = rawScenes
+          .slice(0, 20)
+          .map((s: any, idx: number) => {
+            const caption = String(s?.captionText || '').trim();
+            const dur =
+              fixedDuration && fixedDuration > 0
+                ? fixedDuration
+                : Math.min(7, Math.max(3, Number(s?.durationSeconds) || 4.5));
+            const visualPrompt =
+              String(s?.visualPrompt || '').trim() ||
+              `Atmospheric illustration scene ${idx + 1}, ${styleCfg.suffix}`;
+            return {
+              sceneNumber: idx + 1,
+              captionText: caption || `Scene ${idx + 1}`,
+              visualPrompt,
+              durationSeconds: dur,
+            };
+          })
+          .filter((s) => s.captionText.length > 0);
+
+        if (scenes.length > 0) {
+          return {
+            title: String(parsed?.title || '').trim() || scenes[0].captionText.slice(0, 42),
+            scenes,
+          };
+        }
+      }
+    }
+  } catch (err: any) {
+    logger.warn(`[TranscriptStudio] LLM storyboard planning fallback triggered: ${err.message}`);
+  }
+
+  const fallbackScenes = splitTranscriptFallback(cleanText, styleCfg.suffix, fixedDuration);
+  return {
+    title: fallbackScenes[0]?.captionText.slice(0, 42) || 'Transcript Video',
+    scenes: fallbackScenes,
+  };
+}
+
+function resizeAndCropImage(
+  inputPath: string,
+  outputPath: string,
+  width: number,
+  height: number
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    ffmpeg(inputPath)
+      .videoFilters([
+        `scale=${width}:${height}:force_original_aspect_ratio=increase`,
+        `crop=${width}:${height}`,
+        'setsar=1',
+      ])
+      .outputOptions(['-frames:v', '1'])
+      .output(outputPath)
+      .on('end', () => resolve())
+      .on('error', (err, _stdout, stderr) => {
+        logger.error('[TranscriptStudio] FFmpeg stderr:', stderr || err.message);
+        reject(new Error(`${err.message}\n${stderr || ''}`));
+      })
+      .run();
+  });
+}
+
+export function buildAssSubtitles(params: {
+  scenes: { captionText: string; startTime: number; endTime: number }[];
+  totalDuration: number;
+  width: number;
+  height: number;
+  aspectRatio: '9:16' | '16:9' | '1:1';
+  captionPosition: 'center' | 'bottom';
+  watermark: string;
+}): string {
+  const { scenes, totalDuration, width, height, aspectRatio, captionPosition, watermark } = params;
+  const allText = scenes.map((s) => s.captionText).join(' ');
+  const hasIndic = /[\u0980-\u09FF\u0900-\u097F]/.test(allText);
+
+  // Nirmala UI renders Bengali/Devanagari conjuncts accurately on Windows; Segoe Print gives a warm poetic look for English
+  const fontName = hasIndic ? 'Nirmala UI' : 'Segoe Print';
+  const fontItalic = hasIndic ? 0 : -1;
+  const fontSize = aspectRatio === '9:16' ? (hasIndic ? 54 : 58) : aspectRatio === '1:1' ? 46 : 48;
+  const alignment = captionPosition === 'center' ? 5 : 2;
+  const marginV = captionPosition === 'center' ? 20 : aspectRatio === '9:16' ? 210 : 75;
+  const marginSide = aspectRatio === '9:16' ? 70 : 90;
+  const maxChars = aspectRatio === '9:16' ? (hasIndic ? 24 : 26) : aspectRatio === '1:1' ? 30 : 44;
+
+  const wmSize = aspectRatio === '9:16' ? 30 : 26;
+  const wmMarginV =
+    captionPosition === 'center' ? Math.round(height * 0.24) : Math.round(height * 0.045);
+
+  const lines: string[] = [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    `PlayResX: ${width}`,
+    `PlayResY: ${height}`,
+    'WrapStyle: 0',
+    'ScaledBorderAndShadow: yes',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    `Style: Caption,${fontName},${fontSize},&H00FFFFFF,&H000000FF,&H55000000,&H65000000,0,${fontItalic},0,0,100,100,0,0,1,2.5,2.5,${alignment},${marginSide},${marginSide},${marginV},1`,
+    `Style: Watermark,Segoe Print,${wmSize},&H48FFFFFF,&H000000FF,&H60000000,&H00000000,0,-1,0,0,100,100,0.5,0,1,1.5,1.5,2,40,40,${wmMarginV},1`,
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  ];
+
+  for (const scene of scenes) {
+    const subSegments = splitLongCaptionSegments(
+      scene.captionText,
+      scene.startTime,
+      scene.endTime,
+      maxChars
+    );
+    for (const seg of subSegments) {
+      const wrapped = wrapCaptionForAss(seg.captionText, maxChars);
+      if (!wrapped) continue;
+      lines.push(
+        `Dialogue: 0,${formatAssTime(seg.startTime)},${formatAssTime(seg.endTime)},Caption,,0,0,0,,{\\fad(220,220)}${wrapped}`
+      );
+    }
+  }
+
+  const cleanWatermark = watermark.trim().replace(/[{}]/g, '').replace(/\r?\n/g, ' ');
+  if (cleanWatermark) {
+    lines.push(
+      `Dialogue: 1,0:00:00.00,${formatAssTime(Math.max(0.5, totalDuration - 0.3))},Watermark,,0,0,0,,{\\fad(300,500)}${cleanWatermark}`
+    );
+  }
+
+  return lines.join('\n');
+}
+
+function probeMediaDuration(filePath: string): Promise<number> {
+  return new Promise((resolve) => {
+    ffmpeg.ffprobe(filePath, (err, meta) => {
+      if (err) resolve(0);
+      else resolve(Number(meta?.format?.duration || 0));
+    });
+  });
+}
+
+async function synthesizeAlignedVoiceover(params: {
+  scenes: TranscriptSceneItem[];
+  voiceStyle?: string;
+  jobDir: string;
+}): Promise<{ unifiedVoicePath: string; durations: number[] }> {
+  const { scenes, voiceStyle, jobDir } = params;
+  const allText = scenes.map((s) => s.captionText).join(' ');
+  const isBengali = /[\u0980-\u09FF]/.test(allText);
+  const isHindi = /[\u0900-\u097F]/.test(allText);
+  const detectedLang = isBengali ? 'Bengali' : isHindi ? 'Hindi' : 'English';
+  const defaultVoice = isBengali
+    ? 'bn-IN-BashkarNeural'
+    : isHindi
+      ? 'hi-IN-MadhurNeural'
+      : 'en-US-ChristopherNeural';
+
+  const wavSegments: string[] = [];
+  const durations: number[] = [];
+
+  for (let i = 0; i < scenes.length; i++) {
+    const mp3Path = path.join(jobDir, `voice_${i + 1}.mp3`);
+    const wavPath = path.join(jobDir, `voice_${i + 1}.wav`);
+
+    const ttsRes = await edgeTtsProvider.generateSpeech({
+      text: scenes[i].captionText,
+      voiceStyle: voiceStyle || defaultVoice,
+      language: detectedLang,
+      outputPath: mp3Path,
+    });
+
+    const probedDur = await probeMediaDuration(ttsRes.localPath);
+    const actualDur = Math.max(2.0, Number(((probedDur || ttsRes.durationSeconds) + 0.35).toFixed(2)));
+    durations.push(actualDur);
+
+    await new Promise<void>((resolve, reject) => {
+      ffmpeg(ttsRes.localPath)
+        .audioFilters(['apad'])
+        .outputOptions(['-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2', '-t', `${actualDur}`])
+        .output(wavPath)
+        .on('end', () => resolve())
+        .on('error', (err) => reject(err))
+        .run();
+    });
+
+    wavSegments.push(wavPath);
+  }
+
+  const concatListPath = path.join(jobDir, 'voice_concat.txt');
+  fs.writeFileSync(
+    concatListPath,
+    wavSegments.map((p) => `file '${p.replace(/\\/g, '/')}'`).join('\n'),
+    'utf-8'
+  );
+
+  const unifiedVoicePath = path.join(jobDir, 'voice_unified.wav');
+  await new Promise<void>((resolve, reject) => {
+    ffmpeg()
+      .input(concatListPath)
+      .inputOptions(['-f', 'concat', '-safe', '0'])
+      .outputOptions(['-c:a', 'pcm_s16le'])
+      .output(unifiedVoicePath)
+      .on('end', () => resolve())
+      .on('error', (err) => reject(err))
+      .run();
+  });
+
+  return { unifiedVoicePath, durations };
+}
+
+function resolveOutroAsset(filename: string): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'assets/outro', filename),
+    path.resolve(process.cwd(), 'backend/assets/outro', filename),
+    path.resolve(config.storage.uploadDir, '../assets/outro', filename),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+export async function buildCombinedMainAndOutroAudio(params: {
+  jobDir: string;
+  mainDuration: number;
+  outroDuration: number;
+  outroVoicePath: string;
+  voiceAudioPath?: string | null;
+  bgmPath?: string | null;
+  bgmVolume: number;
+}): Promise<string> {
+  const { jobDir, mainDuration, outroDuration, outroVoicePath, voiceAudioPath, bgmPath, bgmVolume } =
+    params;
+  const mainWav = path.join(jobDir, 'main_audio.wav');
+  const outroWav = path.join(jobDir, 'outro_audio.wav');
+  const finalWav = path.join(jobDir, 'final_with_outro.wav');
+
+  const safeVol = Math.max(0, Math.min(1, bgmVolume));
+  const mainFadeOut = Math.max(0, mainDuration - 0.55).toFixed(3);
+  const hasVoice = Boolean(voiceAudioPath && fs.existsSync(voiceAudioPath));
+  const hasCustomBgm = Boolean(bgmPath && fs.existsSync(bgmPath));
+
+  // 1. Render main audio track (exact mainDuration)
+  await new Promise<void>((resolve, reject) => {
+    let cmd = ffmpeg();
+    if (hasVoice) {
+      cmd = cmd.input(voiceAudioPath!);
+      if (hasCustomBgm) {
+        cmd = cmd.input(bgmPath!).inputOptions(['-stream_loop', '-1']);
+      } else {
+        cmd = cmd
+          .input(
+            `aevalsrc=0.04*sin(2*PI*174.61*t)+0.03*sin(2*PI*220*t)+0.025*sin(2*PI*261.63*t)+0.02*sin(2*PI*329.63*t):d=${mainDuration}`
+          )
+          .inputFormat('lavfi');
+      }
+      const lowpass = hasCustomBgm ? '' : ',lowpass=f=480';
+      cmd = cmd.complexFilter([
+        '[0:a]volume=1.0,apad[v]',
+        `[1:a]volume=${safeVol}${lowpass},afade=t=in:st=0:d=0.4,afade=t=out:st=${mainFadeOut}:d=0.55[b]`,
+        '[v][b]amix=inputs=2:duration=first:dropout_transition=2[aout]',
+      ]);
+      cmd = cmd.outputOptions(['-map', '[aout]']);
+    } else if (hasCustomBgm) {
+      cmd = cmd.input(bgmPath!).inputOptions(['-stream_loop', '-1']);
+      cmd = cmd.audioFilters([
+        `volume=${safeVol}`,
+        'afade=t=in:st=0:d=0.4',
+        `afade=t=out:st=${mainFadeOut}:d=0.55`,
+      ]);
+    } else {
+      cmd = cmd
+        .input(
+          `aevalsrc=0.04*sin(2*PI*174.61*t)+0.03*sin(2*PI*220*t)+0.025*sin(2*PI*261.63*t)+0.02*sin(2*PI*329.63*t):d=${mainDuration}`
+        )
+        .inputFormat('lavfi');
+      cmd = cmd.audioFilters([
+        `volume=${safeVol}`,
+        'lowpass=f=480',
+        'afade=t=in:st=0:d=0.4',
+        `afade=t=out:st=${mainFadeOut}:d=0.55`,
+      ]);
+    }
+
+    cmd
+      .outputOptions(['-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2', '-t', `${mainDuration.toFixed(3)}`])
+      .output(mainWav)
+      .on('end', () => resolve())
+      .on('error', (err) => reject(err))
+      .run();
+  });
+
+  // 2. Render Bengali female outro audio (exact outroDuration, 0.2s lead-in pause)
+  const outroFadeOut = Math.max(0, outroDuration - 0.35).toFixed(3);
+  await new Promise<void>((resolve, reject) => {
+    ffmpeg(outroVoicePath)
+      .audioFilters(['adelay=200|200', 'apad', `afade=t=out:st=${outroFadeOut}:d=0.35`])
+      .outputOptions(['-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2', '-t', `${outroDuration.toFixed(3)}`])
+      .output(outroWav)
+      .on('end', () => resolve())
+      .on('error', (err) => reject(err))
+      .run();
+  });
+
+  // 3. Concatenate main + outro audio cleanly
+  const listPath = path.join(jobDir, 'final_audio_concat.txt');
+  fs.writeFileSync(
+    listPath,
+    `file '${mainWav.replace(/\\/g, '/')}'\nfile '${outroWav.replace(/\\/g, '/')}'`,
+    'utf-8'
+  );
+  await new Promise<void>((resolve, reject) => {
+    ffmpeg()
+      .input(listPath)
+      .inputOptions(['-f', 'concat', '-safe', '0'])
+      .outputOptions(['-c:a', 'pcm_s16le'])
+      .output(finalWav)
+      .on('end', () => resolve())
+      .on('error', (err) => reject(err))
+      .run();
+  });
+
+  return finalWav;
+}
+
+export function stitchTranscriptVideo(params: {
+  imagePaths: string[];
+  durations: number[];
+  assPath?: string;
+  captionOverlays?: CaptionOverlaySpec[];
+  watermarkPngPath?: string;
+  watermarkEndTime?: number;
+  outputPath: string;
+  width: number;
+  height: number;
+  transition: 'fade' | 'cut';
+  prebuiltAudioPath?: string | null;
+  voiceAudioPath?: string | null;
+  bgmPath?: string | null;
+  bgmVolume: number;
+  onProgress?: (pct: number) => void;
+}): Promise<number> {
+  const {
+    imagePaths,
+    durations,
+    assPath,
+    captionOverlays = [],
+    watermarkPngPath,
+    watermarkEndTime,
+    outputPath,
+    width,
+    height,
+    transition,
+    prebuiltAudioPath,
+    voiceAudioPath,
+    bgmPath,
+    bgmVolume,
+    onProgress,
+  } = params;
+
+  const fps = 30;
+  const totalDur = durations.reduce((acc, d) => acc + d, 0);
+
+  return new Promise((resolve, reject) => {
+    let cmd = ffmpeg();
+    let inputCounter = 0;
+
+    // 1. Scene background image inputs
+    for (let i = 0; i < imagePaths.length; i++) {
+      cmd = cmd
+        .input(imagePaths[i])
+        .inputOptions(['-framerate', `${fps}`, '-loop', '1', '-t', `${durations[i]}`]);
+      inputCounter++;
+    }
+
+    // 2. Transparent caption PNG overlay inputs (crisp DirectWrite Unicode shaping)
+    const overlayInputIndices: number[] = [];
+    for (const cap of captionOverlays) {
+      if (cap.pngPath && fs.existsSync(cap.pngPath)) {
+        cmd = cmd.input(cap.pngPath);
+        overlayInputIndices.push(inputCounter++);
+      } else {
+        overlayInputIndices.push(-1);
+      }
+    }
+
+    // 3. Optional watermark PNG overlay input
+    let watermarkInputIdx = -1;
+    if (watermarkPngPath && fs.existsSync(watermarkPngPath)) {
+      cmd = cmd.input(watermarkPngPath);
+      watermarkInputIdx = inputCounter++;
+    }
+
+    // 4. Audio inputs (either prebuilt combined main+outro WAV, or separate voice + bgm)
+    let prebuiltInputIdx = -1;
+    const hasPrebuiltAudio = Boolean(prebuiltAudioPath && fs.existsSync(prebuiltAudioPath));
+    let voiceInputIdx = -1;
+    let bgmInputIdx = -1;
+    const hasVoice = !hasPrebuiltAudio && Boolean(voiceAudioPath && fs.existsSync(voiceAudioPath));
+    const hasCustomBgm = !hasPrebuiltAudio && Boolean(bgmPath && fs.existsSync(bgmPath));
+
+    if (hasPrebuiltAudio) {
+      cmd = cmd.input(prebuiltAudioPath!);
+      prebuiltInputIdx = inputCounter++;
+    } else {
+      if (hasVoice) {
+        cmd = cmd.input(voiceAudioPath!);
+        voiceInputIdx = inputCounter++;
+      }
+
+      bgmInputIdx = inputCounter++;
+      if (hasCustomBgm) {
+        cmd = cmd.input(bgmPath!).inputOptions(['-stream_loop', '-1']);
+      } else {
+        cmd = cmd
+          .input(
+            `aevalsrc=0.04*sin(2*PI*174.61*t)+0.03*sin(2*PI*220*t)+0.025*sin(2*PI*261.63*t)+0.02*sin(2*PI*329.63*t):d=${totalDur}`
+          )
+          .inputFormat('lavfi');
+      }
+    }
+
+    const filters: string[] = [];
+    for (let i = 0; i < imagePaths.length; i++) {
+      const clipFadeFilters: string[] = [
+        `scale=${width}:${height}`,
+        `fps=${fps}`,
+        'format=yuv420p',
+        'setsar=1',
+      ];
+      if (transition === 'fade') {
+        if (i > 0) {
+          clipFadeFilters.push('fade=t=in:st=0:d=0.30');
+        }
+        const outDur = i === imagePaths.length - 1 ? 0.6 : 0.3;
+        const outStart = Math.max(0, durations[i] - outDur).toFixed(3);
+        clipFadeFilters.push(`fade=t=out:st=${outStart}:d=${outDur}`);
+      } else if (i === imagePaths.length - 1) {
+        const outStart = Math.max(0, durations[i] - 0.5).toFixed(3);
+        clipFadeFilters.push(`fade=t=out:st=${outStart}:d=0.5`);
+      }
+      filters.push(`[${i}:v]${clipFadeFilters.join(',')}[v${i}]`);
+    }
+
+    let videoStageLabel = 'v0';
+    if (imagePaths.length > 1) {
+      const inputs = imagePaths.map((_, i) => `[v${i}]`).join('');
+      filters.push(`${inputs}concat=n=${imagePaths.length}:v=1:a=0[vchain]`);
+      videoStageLabel = 'vchain';
+    }
+
+    // Apply DirectWrite PNG caption overlays if rendered; fallback to ASS on non-Windows
+    if (captionOverlays.length > 0 && overlayInputIndices.some((idx) => idx >= 0)) {
+      for (let i = 0; i < captionOverlays.length; i++) {
+        const idx = overlayInputIndices[i];
+        if (idx < 0) continue;
+        const nextLabel = `vc${i}`;
+        const st = captionOverlays[i].startTime.toFixed(3);
+        const en = captionOverlays[i].endTime.toFixed(3);
+        filters.push(
+          `[${videoStageLabel}][${idx}:v]overlay=0:0:eof_action=repeat:enable='between(t,${st},${en})'[${nextLabel}]`
+        );
+        videoStageLabel = nextLabel;
+      }
+      if (watermarkInputIdx >= 0) {
+        const wmEnable =
+          typeof watermarkEndTime === 'number' && watermarkEndTime > 0
+            ? `:enable='between(t,0,${watermarkEndTime.toFixed(3)})'`
+            : '';
+        filters.push(
+          `[${videoStageLabel}][${watermarkInputIdx}:v]overlay=0:0:eof_action=repeat${wmEnable}[vwm]`
+        );
+        videoStageLabel = 'vwm';
+      }
+      filters.push(`[${videoStageLabel}]setsar=1[vout]`);
+    } else if (assPath && fs.existsSync(assPath)) {
+      const escapedAss = escapeFfmpegPath(assPath);
+      filters.push(`[${videoStageLabel}]ass='${escapedAss}',setsar=1[vout]`);
+    } else {
+      filters.push(`[${videoStageLabel}]setsar=1[vout]`);
+    }
+
+    if (hasPrebuiltAudio && prebuiltInputIdx >= 0) {
+      filters.push(`[${prebuiltInputIdx}:a]anull[aout]`);
+    } else {
+      const safeVol = Math.max(0, Math.min(1, bgmVolume));
+      const audioFadeOutStart = Math.max(0, totalDur - 1.0).toFixed(3);
+      const lowpass = hasCustomBgm ? '' : ',lowpass=f=480';
+      if (hasVoice && voiceInputIdx >= 0) {
+        filters.push(
+          `[${bgmInputIdx}:a]volume=${safeVol}${lowpass},afade=t=in:st=0:d=0.5,afade=t=out:st=${audioFadeOutStart}:d=1.0[bgm]`,
+          `[${voiceInputIdx}:a]volume=1.0[voice]`,
+          '[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]'
+        );
+      } else {
+        filters.push(
+          `[${bgmInputIdx}:a]volume=${safeVol}${lowpass},afade=t=in:st=0:d=0.5,afade=t=out:st=${audioFadeOutStart}:d=1.0[aout]`
+        );
+      }
+    }
+
+    cmd
+      .complexFilter(filters)
+      .outputOptions([
+        '-map',
+        '[vout]',
+        '-map',
+        '[aout]',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-t',
+        `${totalDur.toFixed(3)}`,
+        '-movflags',
+        '+faststart',
+      ])
+      .output(outputPath)
+      .on('progress', (p) => {
+        if (onProgress && typeof p.percent === 'number') {
+          onProgress(Math.min(99, Math.max(0, Math.round(p.percent))));
+        }
+      })
+      .on('end', () => resolve(Number(totalDur.toFixed(2))))
+      .on('error', (err, _stdout, stderr) => {
+        logger.error('[TranscriptStudio] FFmpeg stderr:', stderr || err.message);
+        reject(new Error(`${err.message}\n${stderr || ''}`));
+      })
+      .run();
+  });
+}
+
+async function generateStudioSceneImage(params: {
+  prompt: string;
+  aspectRatio: string;
+  outputPath: string;
+}) {
+  try {
+    const cfCreds = await cloudflareImageProvider.getCredentials();
+    if (cfCreds) {
+      return await cloudflareImageProvider.generateImage({
+        prompt: params.prompt,
+        aspectRatio: params.aspectRatio,
+        model: cfCreds.modelName || '@cf/black-forest-labs/flux-1-schnell',
+        steps: 4,
+        outputPath: params.outputPath,
+      });
+    }
+  } catch (err: any) {
+    logger.warn(`[TranscriptStudio] Cloudflare FLUX image generation fallback: ${err.message}`);
+  }
+
+  const fallbackProvider = getImageProvider('IMAGE');
+  return await fallbackProvider.generateImage({
+    prompt: params.prompt,
+    aspectRatio: params.aspectRatio,
+    model: '@cf/black-forest-labs/flux-1-schnell',
+    steps: 4,
+    outputPath: params.outputPath,
+  });
+}
+
+async function processTranscriptJob(
+  jobId: string,
+  payload: {
+    transcript: string;
+    aspectRatio: '9:16' | '16:9' | '1:1';
+    style: string;
+    secondsPerScene?: number;
+    respectTimestamps: boolean;
+    stripRomanized: boolean;
+    watermark: string;
+    captionPosition: 'center' | 'bottom';
+    transition: 'fade' | 'cut';
+    audioMode: 'bgm' | 'tts';
+    voiceStyle?: string;
+    fitToAudio: boolean;
+    includeOutro: boolean;
+    bgmUrl?: string | null;
+    bgmVolume: number;
+  }
+) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+
+  const { dir } = getStoragePaths();
+  const jobDir = path.join(dir, jobId);
+  if (!fs.existsSync(jobDir)) {
+    fs.mkdirSync(jobDir, { recursive: true });
+  }
+
+  try {
+    job.status = 'planning';
+    job.progress = 8;
+    job.message = 'Splitting transcript and designing scene visuals...';
+
+    const { title, scenes } = await planTranscriptScenes(
+      payload.transcript,
+      payload.style,
+      {
+        fixedDuration: payload.secondsPerScene,
+        respectTimestamps: payload.respectTimestamps,
+        stripRomanized: payload.stripRomanized,
+      }
+    );
+
+    job.scenes = scenes;
+    job.totalScenes = scenes.length;
+    job.status = 'generating_images';
+    job.progress = 15;
+    job.message = `Generating illustrations (0/${scenes.length})...`;
+
+    const ratioCfg = ASPECT_CONFIGS[payload.aspectRatio] || ASPECT_CONFIGS['9:16'];
+    const localSceneImages: string[] = [];
+
+    for (let i = 0; i < scenes.length; i++) {
+      const scene = scenes[i];
+      const rawImgPath = path.join(jobDir, `scene_${i + 1}_raw.png`);
+      const finalImgFilename = `scene_${i + 1}.png`;
+      const finalImgPath = path.join(jobDir, finalImgFilename);
+
+      job.message = `Generating image ${i + 1}/${scenes.length}...`;
+
+      await generateStudioSceneImage({
+        prompt: scene.visualPrompt,
+        aspectRatio: ratioCfg.genRatio,
+        outputPath: rawImgPath,
+      });
+
+      await resizeAndCropImage(rawImgPath, finalImgPath, ratioCfg.renderW, ratioCfg.renderH);
+      try {
+        fs.unlinkSync(rawImgPath);
+      } catch {}
+
+      scene.imageUrl = `/uploads/transcript-studio/${jobId}/${finalImgFilename}`;
+      localSceneImages.push(finalImgPath);
+      job.completedScenes = i + 1;
+      job.progress = 15 + Math.round(((i + 1) / scenes.length) * 55);
+    }
+
+    job.status = 'stitching';
+    job.progress = 72;
+
+    const resolvedBgmPath = payload.bgmUrl ? resolveAssetLocalPath(payload.bgmUrl) : null;
+    let durations = scenes.map((s) => Math.max(1.5, s.durationSeconds || 4.5));
+    let voiceAudioPath: string | null = null;
+
+    // Synchronize video duration with voiceover or uploaded audio
+    if (payload.audioMode === 'tts') {
+      job.message = 'Generating neural voiceover and syncing scene timings...';
+      const voiceRes = await synthesizeAlignedVoiceover({
+        scenes,
+        voiceStyle: payload.voiceStyle,
+        jobDir,
+      });
+      durations = voiceRes.durations;
+      voiceAudioPath = voiceRes.unifiedVoicePath;
+      scenes.forEach((s, idx) => {
+        s.durationSeconds = durations[idx];
+      });
+    } else if (payload.fitToAudio && resolvedBgmPath && fs.existsSync(resolvedBgmPath)) {
+      const uploadedAudioDur = await probeMediaDuration(resolvedBgmPath);
+      const currentSum = durations.reduce((a, b) => a + b, 0);
+      if (uploadedAudioDur > 2.0 && currentSum > 0) {
+        const scale = uploadedAudioDur / currentSum;
+        durations = durations.map((d) => Number(Math.max(1.5, d * scale).toFixed(2)));
+        // Adjust final scene slightly so sum matches exact uploadedAudioDur
+        const scaledSum = durations.reduce((a, b) => a + b, 0);
+        const diff = Number((uploadedAudioDur - scaledSum).toFixed(2));
+        durations[durations.length - 1] = Math.max(
+          1.5,
+          Number((durations[durations.length - 1] + diff).toFixed(2))
+        );
+        scenes.forEach((s, idx) => {
+          s.durationSeconds = durations[idx];
+        });
+      }
+    }
+
+    job.progress = 78;
+    job.message = 'Rendering crisp captions & stitching final MP4...';
+
+    const totalDuration = durations.reduce((acc, d) => acc + d, 0);
+    const maxChars = payload.aspectRatio === '9:16' ? 24 : payload.aspectRatio === '1:1' ? 30 : 44;
+
+    // Align caption segments cleanly with scene durations (split long lines cleanly without dropping words)
+    const timedOverlaySpecs: CaptionOverlaySpec[] = [];
+    let cursor = 0;
+    for (let i = 0; i < scenes.length; i++) {
+      const sceneStart = cursor + 0.1;
+      const sceneEnd = cursor + durations[i] - (i === scenes.length - 1 ? 0.25 : 0.1);
+      const subSegments = splitLongCaptionSegments(
+        scenes[i].captionText,
+        sceneStart,
+        Math.max(sceneStart + 0.8, sceneEnd),
+        maxChars
+      );
+      subSegments.forEach((seg, subIdx) => {
+        timedOverlaySpecs.push({
+          id: `s${i + 1}_${subIdx + 1}`,
+          text: seg.captionText,
+          startTime: seg.startTime,
+          endTime: seg.endTime,
+        });
+      });
+      cursor += durations[i];
+    }
+
+    let captionOverlays: CaptionOverlaySpec[] = [];
+    let watermarkPngPath: string | undefined;
+    let assPath: string | undefined;
+
+    if (process.platform === 'win32') {
+      const renderedOverlays = await renderCaptionPngOverlays({
+        captions: timedOverlaySpecs,
+        watermark: payload.watermark,
+        width: ratioCfg.renderW,
+        height: ratioCfg.renderH,
+        captionPosition: payload.captionPosition,
+        outputDir: path.join(jobDir, 'overlays'),
+      });
+      captionOverlays = renderedOverlays.captions;
+      watermarkPngPath = renderedOverlays.watermarkPngPath;
+    } else {
+      const assContent = buildAssSubtitles({
+        scenes: scenes.map((s, idx) => ({
+          captionText: s.captionText,
+          startTime: timedOverlaySpecs.find((t) => t.id.startsWith(`s${idx + 1}_`))?.startTime || 0,
+          endTime:
+            [...timedOverlaySpecs].reverse().find((t) => t.id.startsWith(`s${idx + 1}_`))?.endTime ||
+            totalDuration,
+        })),
+        totalDuration,
+        width: ratioCfg.renderW,
+        height: ratioCfg.renderH,
+        aspectRatio: payload.aspectRatio,
+        captionPosition: payload.captionPosition,
+        watermark: payload.watermark,
+      });
+      assPath = path.join(jobDir, 'captions.ass');
+      fs.writeFileSync(assPath, `\uFEFF${assContent}`, 'utf-8');
+    }
+
+    const outputFilename = `${jobId}.mp4`;
+    const outputPath = path.join(jobDir, outputFilename);
+
+    let prebuiltAudioPath: string | null = null;
+    let watermarkEndTime: number | undefined = undefined;
+    const stitchImages = [...localSceneImages];
+    const stitchDurations = [...durations];
+
+    if (payload.includeOutro) {
+      const outroCover = resolveOutroAsset('fisfis_cover.jpg');
+      let outroVoice = resolveOutroAsset('fisfis_outro_voice.mp3');
+
+      if (!outroVoice) {
+        try {
+          const generatedOutroMp3 = path.join(jobDir, 'fisfis_outro_voice.mp3');
+          await edgeTtsProvider.generateSpeech({
+            text: 'আরও এমন সুন্দর অডিও স্টোরি পেতে, প্লিজ লাইক, ফলো এবং শেয়ার করতে ভুলবেন না। ফিসফিস বাংলা!',
+            voiceStyle: 'bn-IN-TanishaaNeural',
+            language: 'Bengali',
+            outputPath: generatedOutroMp3,
+          });
+          outroVoice = generatedOutroMp3;
+        } catch (ttsErr: any) {
+          logger.warn(`[TranscriptStudio] Could not synthesize fallback outro audio: ${ttsErr.message}`);
+        }
+      }
+
+      if (outroCover && outroVoice && fs.existsSync(outroVoice)) {
+        job.message = 'Adding @fisfisbangla outro card & voiceover...';
+        const outroCardPath = path.join(jobDir, 'outro_card.png');
+        await renderOutroCardPng({
+          coverPath: outroCover,
+          outputPath: outroCardPath,
+          width: ratioCfg.renderW,
+          height: ratioCfg.renderH,
+          handleText: payload.watermark || '@fisfisbangla',
+        });
+
+        const outroVoiceDur = await probeMediaDuration(outroVoice);
+        const outroDur = Math.max(4.5, Number(((outroVoiceDur || 6.0) + 0.5).toFixed(2)));
+        prebuiltAudioPath = await buildCombinedMainAndOutroAudio({
+          jobDir,
+          mainDuration: totalDuration,
+          outroDuration: outroDur,
+          outroVoicePath: outroVoice,
+          voiceAudioPath,
+          bgmPath: resolvedBgmPath,
+          bgmVolume: payload.bgmVolume,
+        });
+
+        stitchImages.push(outroCardPath);
+        stitchDurations.push(outroDur);
+        watermarkEndTime = totalDuration;
+      }
+    }
+
+    const renderedDuration = await stitchTranscriptVideo({
+      imagePaths: stitchImages,
+      durations: stitchDurations,
+      assPath,
+      captionOverlays,
+      watermarkPngPath,
+      watermarkEndTime,
+      outputPath,
+      width: ratioCfg.renderW,
+      height: ratioCfg.renderH,
+      transition: payload.transition,
+      prebuiltAudioPath,
+      voiceAudioPath,
+      bgmPath: resolvedBgmPath,
+      bgmVolume: payload.bgmVolume,
+      onProgress: (pct) => {
+        job.progress = Math.min(99, 80 + Math.round((pct / 100) * 19));
+      },
+    });
+
+    const item: TranscriptVideoItem = {
+      id: jobId,
+      title,
+      transcript: payload.transcript,
+      aspectRatio: payload.aspectRatio,
+      width: ratioCfg.renderW,
+      height: ratioCfg.renderH,
+      style: payload.style,
+      watermark: payload.watermark,
+      captionPosition: payload.captionPosition,
+      transition: payload.transition,
+      audioMode: payload.audioMode,
+      voiceStyle: payload.voiceStyle,
+      fitToAudio: payload.fitToAudio,
+      includeOutro: payload.includeOutro,
+      bgmUrl: payload.bgmUrl || null,
+      bgmVolume: payload.bgmVolume,
+      totalDuration: renderedDuration,
+      videoUrl: `/uploads/transcript-studio/${jobId}/${outputFilename}`,
+      thumbnailUrl: scenes[0]?.imageUrl,
+      scenes,
+      createdAt: new Date().toISOString(),
+    };
+
+    const history = readHistory();
+    history.unshift(item);
+    writeHistory(history.slice(0, 50));
+
+    job.status = 'completed';
+    job.progress = 100;
+    job.message = 'Video ready!';
+    job.result = item;
+  } catch (err: any) {
+    logger.error(`[TranscriptStudio] Job ${jobId} failed:`, err);
+    job.status = 'failed';
+    job.error = err.message || 'Transcript video generation failed';
+    job.message = job.error || 'Failed';
+  }
+}
+
+router.get('/history', (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json({ success: true, data: readHistory() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/jobs/:jobId', (req: Request, res: Response) => {
+  const job = jobs.get(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ success: false, error: 'Job not found' });
+  }
+  res.json({ success: true, data: job });
+});
+
+router.post('/bgm', upload.single('audio'), async (req: Request, res: Response) => {
+  if (!req.file) {
+    return res.status(400).json({ success: false, error: 'Audio file is required' });
+  }
+  const relPath = path.relative(config.storage.uploadDir, req.file.path).replace(/\\/g, '/');
+  const durationSeconds = await probeMediaDuration(req.file.path);
+  res.status(201).json({
+    success: true,
+    data: {
+      url: `/uploads/${relPath}`,
+      filename: req.file.filename,
+      originalName: req.file.originalname,
+      durationSeconds: Number(durationSeconds.toFixed(2)),
+    },
+  });
+});
+
+router.post('/generate', (req: Request, res: Response) => {
+  const {
+    transcript,
+    aspectRatio = '9:16',
+    style = 'lofi_anime',
+    secondsPerScene,
+    respectTimestamps = true,
+    stripRomanized = true,
+    watermark = '',
+    captionPosition = 'center',
+    transition = 'fade',
+    audioMode = 'bgm',
+    voiceStyle,
+    fitToAudio = true,
+    includeOutro = true,
+    bgmUrl = null,
+    bgmVolume = 0.25,
+  } = req.body || {};
+
+  if (!transcript || typeof transcript !== 'string' || !transcript.trim()) {
+    return res.status(400).json({ success: false, error: 'Transcript text is required' });
+  }
+
+  const safeRatio: '9:16' | '16:9' | '1:1' =
+    aspectRatio === '16:9' || aspectRatio === '1:1' ? aspectRatio : '9:16';
+  const safeStyle = STYLE_PROMPTS[style] ? style : 'lofi_anime';
+  const safePos: 'center' | 'bottom' = captionPosition === 'bottom' ? 'bottom' : 'center';
+  const safeTransition: 'fade' | 'cut' = transition === 'cut' ? 'cut' : 'fade';
+  const safeAudioMode: 'bgm' | 'tts' = audioMode === 'tts' ? 'tts' : 'bgm';
+  const parsedSec =
+    secondsPerScene !== undefined && secondsPerScene !== null && secondsPerScene !== ''
+      ? Math.min(12, Math.max(2.5, Number(secondsPerScene)))
+      : undefined;
+  const safeBgmVol = Math.min(1, Math.max(0, Number(bgmVolume ?? 0.25)));
+
+  const jobId = `tv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const initialJob: TranscriptJobState = {
+    id: jobId,
+    status: 'queued',
+    progress: 2,
+    message: 'Starting transcript video job...',
+    totalScenes: 0,
+    completedScenes: 0,
+    scenes: [],
+  };
+  jobs.set(jobId, initialJob);
+
+  void processTranscriptJob(jobId, {
+    transcript: transcript.trim(),
+    aspectRatio: safeRatio,
+    style: safeStyle,
+    secondsPerScene: parsedSec,
+    respectTimestamps: Boolean(respectTimestamps),
+    stripRomanized: Boolean(stripRomanized),
+    watermark: String(watermark || '').trim(),
+    captionPosition: safePos,
+    transition: safeTransition,
+    audioMode: safeAudioMode,
+    voiceStyle: typeof voiceStyle === 'string' && voiceStyle.trim() ? voiceStyle.trim() : undefined,
+    fitToAudio: Boolean(fitToAudio),
+    includeOutro: Boolean(includeOutro),
+    bgmUrl: typeof bgmUrl === 'string' && bgmUrl.trim() ? bgmUrl.trim() : null,
+    bgmVolume: safeBgmVol,
+  });
+
+  res.status(202).json({ success: true, data: initialJob });
+});
+
+router.delete('/:id', (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    const history = readHistory();
+    const target = history.find((h) => h.id === id);
+    if (!target) {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+
+    const { dir } = getStoragePaths();
+    const jobDir = path.join(dir, path.basename(id));
+    if (fs.existsSync(jobDir)) {
+      fs.rmSync(jobDir, { recursive: true, force: true });
+    }
+
+    writeHistory(history.filter((h) => h.id !== id));
+    res.json({ success: true, message: 'Transcript video deleted' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;
