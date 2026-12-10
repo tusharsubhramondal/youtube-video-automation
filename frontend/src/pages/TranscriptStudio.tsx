@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   transcriptStudioService,
+  OutroChannel,
   TranscriptJobState,
   TranscriptVideoItem,
 } from '../services/api';
@@ -52,7 +53,7 @@ export const TranscriptStudio: React.FC = () => {
   const [audioMode, setAudioMode] = useState<'bgm' | 'tts'>('bgm');
   const [voiceStyle, setVoiceStyle] = useState<string>('bn-IN-TanishaaNeural');
   const [fitToAudio, setFitToAudio] = useState<boolean>(true);
-  const [includeOutro, setIncludeOutro] = useState<boolean>(true);
+  const [outroChannel, setOutroChannel] = useState<OutroChannel>('none');
   const [bgmUrl, setBgmUrl] = useState<string | null>(null);
   const [bgmName, setBgmName] = useState<string>('Soft Ambient Lofi Pad (Built-in)');
   const [bgmDuration, setBgmDuration] = useState<number | null>(null);
@@ -126,7 +127,8 @@ export const TranscriptStudio: React.FC = () => {
         audioMode,
         voiceStyle: audioMode === 'tts' ? voiceStyle : undefined,
         fitToAudio,
-        includeOutro,
+        includeOutro: outroChannel !== 'none',
+        outroChannel,
         bgmUrl,
         bgmVolume,
       });
@@ -490,22 +492,27 @@ export const TranscriptStudio: React.FC = () => {
               </div>
             </div>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-950/20 border border-amber-500/30 cursor-pointer hover:border-amber-500/50 transition-colors">
-              <input
-                type="checkbox"
-                checked={includeOutro}
-                onChange={(e) => setIncludeOutro(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-slate-700 accent-amber-500 cursor-pointer"
-              />
-              <div>
-                <div className="text-xs font-semibold text-amber-200">
-                  Append @fisfisbangla Outro Card + Voice
-                </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  Automatically finishes every video with your ফিসফিস cover thumbnail and your Bengali outro voiceover.
-                </div>
-              </div>
-            </label>
+            <div className="p-3.5 rounded-xl bg-amber-950/20 border border-amber-500/30 space-y-2">
+              <label className="block text-xs font-semibold text-amber-200">
+                Channel Outro Card &amp; Voiceover (Optional)
+              </label>
+              <select
+                value={outroChannel}
+                onChange={(e) => setOutroChannel(e.target.value as OutroChannel)}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:ring-2 focus:ring-amber-500"
+              >
+                <option value="none">None — Do not add channel outro</option>
+                <option value="fisfisbangla">ফিসফিস (@fisfisbangla) — Cover + Voice Outro</option>
+                <option value="rongintoon">রঙিনটুন (@rongintoon) — Cover + Voice Outro</option>
+              </select>
+              <p className="text-[11px] text-slate-400">
+                {outroChannel === 'none'
+                  ? 'No channel cover card or outro voiceover will be added.'
+                  : outroChannel === 'fisfisbangla'
+                    ? 'Appends the ফিসফিস (@fisfisbangla) cover thumbnail and Bengali outro voiceover at the end.'
+                    : 'Appends the রঙিনটুন (RonginToon) cover banner and Bengali cartoon outro voiceover at the end.'}
+              </p>
+            </div>
 
             <Button type="submit" disabled={isRunning || !transcript.trim()} className="w-full py-3">
               {isRunning ? (

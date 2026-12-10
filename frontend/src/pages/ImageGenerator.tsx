@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Wand2,
@@ -12,6 +12,13 @@ import {
   AlertTriangle,
   RefreshCw,
   Image as ImageIcon,
+  Layers,
+  Play,
+  Square,
+  RotateCcw,
+  CheckCircle2,
+  XCircle,
+  Loader2,
 } from 'lucide-react';
 import { imageGeneratorService, StudioGeneratedImage } from '../services/api';
 import { Button } from '../components/common/Button';
@@ -40,6 +47,7 @@ const RATIO_PRESETS: RatioPreset[] = [
 
 const STYLE_OPTIONS = [
   { id: 'None', label: 'Exact Prompt (No Override)' },
+  { id: 'warm lofi anime 2D illustration, twilight teal sky and golden sunset glow, emotional atmospheric lighting, clean painterly digital art, no text', label: 'Warm Lofi Anime 2D' },
   { id: 'minimalist 2D hand-drawn black ink line-art illustration on clean off-white parchment paper, single red accent highlight', label: 'Ink Explainer (Sketch)' },
   { id: '2D bold comedy cartoon meme illustration, expressive character outlines, vibrant flat colors', label: '2D Cartoon Meme' },
   { id: 'cinematic movie still, volumetric lighting, 35mm film grain, sharp focus', label: 'Cinematic' },
@@ -48,6 +56,36 @@ const STYLE_OPTIONS = [
   { id: 'cyberpunk sci-fi neon glow, futuristic reflections, dark moody contrast', label: 'Cyberpunk Sci-Fi' },
   { id: 'minimalist 3D isometric render, soft studio lighting, smooth matte textures', label: 'Minimalist 3D' },
 ];
+
+export interface BatchPromptItem {
+  id: string;
+  index: number;
+  prompt: string;
+  status: 'queued' | 'generating' | 'done' | 'error';
+  image?: StudioGeneratedImage;
+  error?: string;
+}
+
+export function parseBatchPrompts(
+  rawText: string,
+  splitMode: 'line' | 'blankline',
+  stripNumbering = true
+): string[] {
+  const normalized = rawText.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+
+  const blocks =
+    splitMode === 'blankline'
+      ? normalized.split(/\n\s*\n+/).map((b) => b.replace(/\n+/g, ' ').trim())
+      : normalized.split('\n').map((l) => l.trim());
+
+  const cleanListPrefix = (line: string) =>
+    stripNumbering
+      ? line.replace(/^(?:(?:scene|prompt)\s*\d+\s*[:.-]\s*|\d+[.)]\s+|[-*•]\s+)/i, '').trim()
+      : line.trim();
+
+  return blocks.map(cleanListPrefix).filter((p) => p.length > 0).slice(0, 50);
+}
 
 function computeEvenPreviewSize(rw: number, rh: number): { width: number; height: number } {
   if (rw <= 0 || rh <= 0) return { width: 1024, height: 1024 };
@@ -68,7 +106,15 @@ function computeEvenPreviewSize(rw: number, rh: number): { width: number; height
 }
 
 export const ImageGenerator: React.FC = () => {
+  const [mode, setMode] = useState<'single' | 'batch'>('single');
   const [prompt, setPrompt] = useState('');
+  const [batchRawText, setBatchRawText] = useState('');
+  const [batchSplitMode, setBatchSplitMode] = useState<'line' | 'blankline'>('line');
+  const [stripNumbering, setStripNumbering] = useState(true);
+  const [batchItems, setBatchItems] = useState<BatchPromptItem[]>([]);
+  const [isBatchRunning, setIsBatchRunning] = useState(false);
+  const stopBatchRef = useRef(false);
+
   const [selectedRatio, setSelectedRatio] = useState<string>('16:9');
   const [customMode, setCustomMode] = useState<'ratio' | 'pixels'>('ratio');
   const [customRatioW, setCustomRatioW] = useState<number>(16);
@@ -133,32 +179,125 @@ export const ImageGenerator: React.FC = () => {
     }
   };
 
+  const buildGeneratePayload = (rawPromptText: string) => {
+    const trimmed = rawPromptText.trim().slice(0, 2048);
+    return selectedRatio === 'custom' && customMode === 'pixels'
+      ? {
+          prompt: trimmed,
+          aspectRatio: 'custom',
+          customWidth: resolvedOutputSpec.width,
+          customHeight: resolvedOutputSpec.height,
+          style,
+          steps,
+        }
+      : {
+          prompt: trimmed,
+          aspectRatio: resolvedOutputSpec.ratio,
+          style,
+          steps,
+        };
+  };
+
+  const parsedBatchPrompts = useMemo(
+    () => parseBatchPrompts(batchRawText, batchSplitMode, stripNumbering),
+    [batchRawText, batchSplitMode, stripNumbering]
+  );
+
+  const runSequentialBatch = async (itemsToRun: BatchPromptItem[]) => {
+    stopBatchRef.current = false;
+    setIsBatchRunning(true);
+    setErrorMsg(null);
+
+    let working = [...itemsToRun];
+    setBatchItems(working);
+
+    for (let i = 0; i < working.length; i++) {
+      if (stopBatchRef.current) break;
+      const current = working[i];
+      if (current.status === 'done') continue;
+
+      working = working.map((it, idx) =>
+        idx === i ? { ...it, status: 'generating', error: undefined } : it
+      );
+      setBatchItems(working);
+
+      try {
+        const generated = await imageGeneratorService.generateImage(
+          buildGeneratePayload(current.prompt)
+        );
+        working = working.map((it, idx) =>
+          idx === i ? { ...it, status: 'done', image: generated } : it
+        );
+        setBatchItems(working);
+        setActiveImage(generated);
+        setHistory((prev) => [generated, ...prev.filter((item) => item.id !== generated.id)]);
+      } catch (err: any) {
+        const msg = err?.response?.data?.error || err?.message || 'Generation failed';
+        working = working.map((it, idx) =>
+          idx === i ? { ...it, status: 'error', error: msg } : it
+        );
+        setBatchItems(working);
+      }
+    }
+
+    setIsBatchRunning(false);
+  };
+
+  const handleStartBatch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isBatchRunning || isGenerating) return;
+    if (parsedBatchPrompts.length === 0) return;
+
+    const initialQueue: BatchPromptItem[] = parsedBatchPrompts.map((p, idx) => ({
+      id: `batch_${Date.now()}_${idx}`,
+      index: idx + 1,
+      prompt: p,
+      status: 'queued',
+    }));
+
+    await runSequentialBatch(initialQueue);
+  };
+
+  const handleRetryFailedBatch = async () => {
+    if (isBatchRunning || batchItems.length === 0) return;
+    const resetErrors = batchItems.map((it) =>
+      it.status === 'error' ? { ...it, status: 'queued' as const, error: undefined } : it
+    );
+    await runSequentialBatch(resetErrors);
+  };
+
+  const handleStopBatch = () => {
+    stopBatchRef.current = true;
+  };
+
+  const handleDownloadAllBatch = () => {
+    const completed = batchItems.filter((it) => it.status === 'done' && it.image);
+    completed.forEach((it, idx) => {
+      if (!it.image) return;
+      window.setTimeout(() => {
+        const link = document.createElement('a');
+        link.href = it.image!.url;
+        link.download = `batch_${String(it.index).padStart(2, '0')}_${it.image!.filename}`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }, idx * 200);
+    });
+  };
+
   const handleGenerate = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!prompt.trim() || isGenerating) return;
+    if (mode === 'batch') {
+      await handleStartBatch();
+      return;
+    }
+    if (!prompt.trim() || isGenerating || isBatchRunning) return;
 
     setIsGenerating(true);
     setErrorMsg(null);
 
     try {
-      const payload =
-        selectedRatio === 'custom' && customMode === 'pixels'
-          ? {
-              prompt: prompt.trim(),
-              aspectRatio: 'custom',
-              customWidth: resolvedOutputSpec.width,
-              customHeight: resolvedOutputSpec.height,
-              style,
-              steps,
-            }
-          : {
-              prompt: prompt.trim(),
-              aspectRatio: resolvedOutputSpec.ratio,
-              style,
-              steps,
-            };
-
-      const generated = await imageGeneratorService.generateImage(payload);
+      const generated = await imageGeneratorService.generateImage(buildGeneratePayload(prompt));
       setActiveImage(generated);
       setHistory((prev) => [generated, ...prev.filter((item) => item.id !== generated.id)]);
     } catch (err: any) {
@@ -221,7 +360,35 @@ export const ImageGenerator: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Single vs Batch Mode Switcher */}
+          <div className="flex rounded-xl bg-slate-900 p-1 border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setMode('single')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                mode === 'single'
+                  ? 'bg-brand-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              Single Prompt
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('batch')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                mode === 'batch'
+                  ? 'bg-brand-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Batch Queue
+            </button>
+          </div>
+
           <Badge variant={isConfigured ? 'success' : 'warning'}>
             <span
               className={`w-1.5 h-1.5 rounded-full ${
@@ -255,29 +422,86 @@ export const ImageGenerator: React.FC = () => {
         {/* Left: Prompt & Dynamic Ratio Controls */}
         <form onSubmit={handleGenerate} className="lg:col-span-5 space-y-5">
           <Card className="space-y-4">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
-                1. Paste Image Prompt *
-              </label>
-              <span className="text-[11px] font-mono text-slate-400">
-                {prompt.length} / 2048
-              </span>
-            </div>
+            {mode === 'single' ? (
+              <>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
+                    1. Paste Image Prompt *
+                  </label>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {prompt.length} / 2048
+                  </span>
+                </div>
 
-            <textarea
-              required
-              rows={5}
-              maxLength={2048}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                  handleGenerate();
-                }
-              }}
-              placeholder="Paste your prompt here (e.g., 2D hand-drawn comedy cartoon illustration of a tactical mosquito wearing neon night-vision goggles...)"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500 resize-y"
-            />
+                <textarea
+                  required
+                  rows={5}
+                  maxLength={2048}
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      handleGenerate();
+                    }
+                  }}
+                  placeholder="Paste your prompt here (e.g., 2D hand-drawn comedy cartoon illustration of a tactical mosquito wearing neon night-vision goggles...)"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500 resize-y"
+                />
+              </>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
+                    1. Paste Multiple Prompts *
+                  </label>
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-brand-500/15 text-brand-300 border border-brand-500/30">
+                    {parsedBatchPrompts.length} {parsedBatchPrompts.length === 1 ? 'prompt' : 'prompts'} detected
+                  </span>
+                </div>
+
+                <textarea
+                  required
+                  rows={7}
+                  value={batchRawText}
+                  onChange={(e) => setBatchRawText(e.target.value)}
+                  placeholder={`Paste multiple prompts here (up to 50):\n1. A boy sitting beside a vintage motorbike under a starry twilight sky\n2. A young couple sitting on a car hood under warm string lights\n3. Rain reflecting glowing orange streetlamps on a quiet Kolkata street`}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500 resize-y"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex rounded-lg bg-slate-900 p-0.5 border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setBatchSplitMode('line')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                        batchSplitMode === 'line' ? 'bg-brand-500 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      1 Prompt / Line
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBatchSplitMode('blankline')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                        batchSplitMode === 'blankline' ? 'bg-brand-500 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Blank-Line Blocks
+                    </button>
+                  </div>
+
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={stripNumbering}
+                      onChange={(e) => setStripNumbering(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-slate-700 accent-brand-500"
+                    />
+                    <span>Strip numbering (1., Scene 1:)</span>
+                  </label>
+                </div>
+              </div>
+            )}
 
             {/* Dynamic Aspect Ratio Picker */}
             <div className="space-y-2.5 pt-1">
@@ -475,24 +699,177 @@ export const ImageGenerator: React.FC = () => {
               </div>
             )}
 
-            <Button
-              type="submit"
-              size="lg"
-              className="w-full"
-              isLoading={isGenerating}
-              disabled={!prompt.trim()}
-              icon={<Sparkles className="w-4 h-4" />}
-            >
-              {isGenerating ? 'Generating with FLUX.1 Schnell...' : 'Generate Image'}
-            </Button>
-            <p className="text-[11px] text-center text-slate-500">
-              Tip: Press <span className="font-mono text-slate-400">Ctrl + Enter</span> to generate faster
-            </p>
+            {mode === 'single' ? (
+              <>
+                <Button
+                  type="submit"
+                  size="lg"
+                  className="w-full"
+                  isLoading={isGenerating}
+                  disabled={!prompt.trim() || isBatchRunning}
+                  icon={<Sparkles className="w-4 h-4" />}
+                >
+                  {isGenerating ? 'Generating with FLUX.1 Schnell...' : 'Generate Image'}
+                </Button>
+                <p className="text-[11px] text-center text-slate-500">
+                  Tip: Press <span className="font-mono text-slate-400">Ctrl + Enter</span> to generate faster
+                </p>
+              </>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="submit"
+                    size="lg"
+                    className="flex-1"
+                    isLoading={isBatchRunning}
+                    disabled={parsedBatchPrompts.length === 0 || isGenerating}
+                    icon={<Play className="w-4 h-4" />}
+                  >
+                    {isBatchRunning
+                      ? `Generating (${batchItems.filter((b) => b.status === 'done').length}/${batchItems.length})...`
+                      : `Run Batch (${parsedBatchPrompts.length} Images)`}
+                  </Button>
+
+                  {isBatchRunning && (
+                    <Button
+                      type="button"
+                      size="lg"
+                      variant="outline"
+                      onClick={handleStopBatch}
+                      icon={<Square className="w-4 h-4 text-rose-400" />}
+                      className="border-rose-500/40 text-rose-300 hover:bg-rose-500/10"
+                    >
+                      Stop
+                    </Button>
+                  )}
+                </div>
+
+                {!isBatchRunning && batchItems.some((b) => b.status === 'error') && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleRetryFailedBatch}
+                    icon={<RotateCcw className="w-3.5 h-3.5" />}
+                    className="w-full"
+                  >
+                    Retry Failed ({batchItems.filter((b) => b.status === 'error').length})
+                  </Button>
+                )}
+              </div>
+            )}
           </Card>
         </form>
 
-        {/* Right: Live Output Preview */}
+        {/* Right: Live Output Preview & Batch Progress */}
         <div className="lg:col-span-7 space-y-5">
+          {mode === 'batch' && batchItems.length > 0 && (
+            <Card className="space-y-3 border-brand-500/40">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2.5 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-brand-400" />
+                  <h2 className="text-sm font-semibold text-white">
+                    Batch Progress ({batchItems.filter((b) => b.status === 'done').length}/{batchItems.length})
+                  </h2>
+                </div>
+                {batchItems.some((b) => b.status === 'done' && b.image) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleDownloadAllBatch}
+                    icon={<Download className="w-3.5 h-3.5" />}
+                  >
+                    Download All ({batchItems.filter((b) => b.status === 'done').length})
+                  </Button>
+                )}
+              </div>
+
+              <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-brand-500 to-emerald-400 transition-all duration-300"
+                  style={{
+                    width: `${Math.round(
+                      (batchItems.filter((b) => b.status === 'done' || b.status === 'error').length /
+                        batchItems.length) *
+                        100
+                    )}%`,
+                  }}
+                />
+              </div>
+
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {batchItems.map((item) => (
+                  <div
+                    key={item.id}
+                    onClick={() => {
+                      if (item.image) setActiveImage(item.image);
+                    }}
+                    className={`flex items-center gap-3 p-2 rounded-lg border transition-colors ${
+                      item.image ? 'cursor-pointer hover:border-slate-600' : ''
+                    } ${
+                      item.status === 'generating'
+                        ? 'bg-brand-950/30 border-brand-500/50'
+                        : item.status === 'error'
+                          ? 'bg-rose-950/20 border-rose-500/30'
+                          : 'bg-slate-950/70 border-slate-800'
+                    }`}
+                  >
+                    <div className="w-11 h-11 rounded-md bg-slate-900 border border-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
+                      {item.image ? (
+                        <img
+                          src={item.image.url}
+                          alt={item.prompt}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : item.status === 'generating' ? (
+                        <Loader2 className="w-4 h-4 text-brand-400 animate-spin" />
+                      ) : item.status === 'error' ? (
+                        <XCircle className="w-4 h-4 text-rose-400" />
+                      ) : (
+                        <span className="text-[11px] font-mono text-slate-500">#{item.index}</span>
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-mono text-slate-400">Prompt #{item.index}</span>
+                        {item.status === 'done' && (
+                          <span className="text-[10px] text-emerald-400 flex items-center gap-1 font-medium">
+                            <CheckCircle2 className="w-3 h-3" /> Done
+                          </span>
+                        )}
+                        {item.status === 'generating' && (
+                          <span className="text-[10px] text-brand-300 font-medium">Generating...</span>
+                        )}
+                        {item.status === 'queued' && (
+                          <span className="text-[10px] text-slate-500">Queued</span>
+                        )}
+                        {item.status === 'error' && (
+                          <span className="text-[10px] text-rose-400 font-medium">Failed</span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-200 truncate">{item.prompt}</p>
+                      {item.error && <p className="text-[10px] text-rose-400 truncate">{item.error}</p>}
+                    </div>
+
+                    {item.image && (
+                      <a
+                        href={item.image.url}
+                        download={`batch_${String(item.index).padStart(2, '0')}_${item.image.filename}`}
+                        onClick={(e) => e.stopPropagation()}
+                        className="p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 shrink-0"
+                        title="Download PNG"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
           <Card className="space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
@@ -512,7 +889,7 @@ export const ImageGenerator: React.FC = () => {
             </div>
 
             <div className="w-full min-h-[360px] max-h-[560px] rounded-xl bg-slate-950 border border-slate-800/90 flex items-center justify-center p-4 overflow-hidden relative">
-              {isGenerating ? (
+              {isGenerating || (isBatchRunning && !activeImage) ? (
                 <div className="flex flex-col items-center gap-3 text-center">
                   <div className="w-10 h-10 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
                   <p className="text-sm font-medium text-white">Synthesizing via FLUX.1 Schnell...</p>

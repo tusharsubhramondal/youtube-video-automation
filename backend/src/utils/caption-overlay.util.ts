@@ -231,9 +231,47 @@ if (-not [string]::IsNullOrWhiteSpace([string]$m.watermark)) {
   };
 }
 
+export type OutroChannelId = 'fisfisbangla' | 'rongintoon';
+
+interface OutroCardPreset {
+  cropTopRatio: number;
+  cropHeightRatio: number;
+  bgRgb: [number, number, number];
+  accentRgb: [number, number, number];
+  portraitWidthScale: number;
+  ctaTitle: string;
+  ctaAction: string;
+  buildHandleLine: (customHandle?: string) => string;
+}
+
+const OUTRO_CARD_PRESETS: Record<OutroChannelId, OutroCardPreset> = {
+  fisfisbangla: {
+    cropTopRatio: 0.19,
+    cropHeightRatio: 0.6,
+    bgRgb: [11, 14, 18],
+    accentRgb: [245, 196, 81],
+    portraitWidthScale: 1.0,
+    ctaTitle: 'তোমারও এমন একটা ফিসফিস আছে?',
+    ctaAction: 'ইনবক্সে পাঠাও  •  নাম গোপন থাকবে',
+    buildHandleLine: (customHandle) =>
+      `ফলো করে রাখো  •  কাল রাত ৯টায় দেখা হবে   |   ${customHandle?.trim() || '@fisfisbangla'}`,
+  },
+  rongintoon: {
+    cropTopRatio: 0.0,
+    cropHeightRatio: 1.0,
+    bgRgb: [13, 30, 26],
+    accentRgb: [245, 196, 81],
+    portraitWidthScale: 0.92,
+    ctaTitle: 'এরকম আরও মজার কার্টুন গল্প পেতে',
+    ctaAction: 'রঙিনটুন পেজটা ফলো, লাইক ও শেয়ার করুন!',
+    buildHandleLine: (customHandle) =>
+      `গল্প, আনন্দ আর কল্পনার রঙিন জগৎ   |   ${customHandle?.trim() || '@rongintoon'}`,
+  },
+};
+
 /**
- * Composes a full-resolution outro end-card PNG from the channel cover image
- * (trimming top/bottom letterbox bars cleanly and adding Bengali Like/Follow/Share + handle).
+ * Composes a full-resolution outro end-card PNG from the selected channel cover image
+ * (applying preset framing and adding Bengali Like/Follow/Share + handle CTA).
  */
 export async function renderOutroCardPng(params: {
   coverPath: string;
@@ -241,8 +279,17 @@ export async function renderOutroCardPng(params: {
   width: number;
   height: number;
   handleText?: string;
+  channel?: OutroChannelId;
 }): Promise<string> {
-  const { coverPath, outputPath, width, height, handleText = '@fisfisbangla' } = params;
+  const {
+    coverPath,
+    outputPath,
+    width,
+    height,
+    handleText = '',
+    channel = 'fisfisbangla',
+  } = params;
+  const preset = OUTRO_CARD_PRESETS[channel] || OUTRO_CARD_PRESETS.fisfisbangla;
   const outDir = path.dirname(outputPath);
   if (!fs.existsSync(outDir)) {
     fs.mkdirSync(outDir, { recursive: true });
@@ -256,9 +303,18 @@ export async function renderOutroCardPng(params: {
     outputPath,
     width,
     height,
-    ctaTitle: 'তোমারও এমন একটা ফিসফিস আছে?',
-    ctaAction: 'ইনবক্সে পাঠাও  •  নাম গোপন থাকবে',
-    handleText: `ফলো করে রাখো  •  কাল রাত ৯টায় দেখা হবে   |   ${handleText.trim() || '@fisfisbangla'}`,
+    cropTopRatio: preset.cropTopRatio,
+    cropHeightRatio: preset.cropHeightRatio,
+    bgR: preset.bgRgb[0],
+    bgG: preset.bgRgb[1],
+    bgB: preset.bgRgb[2],
+    accR: preset.accentRgb[0],
+    accG: preset.accentRgb[1],
+    accB: preset.accentRgb[2],
+    portraitWidthScale: preset.portraitWidthScale,
+    ctaTitle: preset.ctaTitle,
+    ctaAction: preset.ctaAction,
+    handleText: preset.buildHandleLine(handleText),
   };
 
   fs.writeFileSync(manifestPath, `\uFEFF${JSON.stringify(manifest, null, 2)}`, 'utf-8');
@@ -281,28 +337,27 @@ $bmp.UriSource = $coverUri
 $bmp.EndInit()
 $bmp.Freeze()
 
-# Trim top/bottom dark bars (~19% top, ~21% bottom) to isolate clean banner & remove corner watermark
-$cropY = [int]([Math]::Round($bmp.PixelHeight * 0.19))
-$cropH = [int]([Math]::Round($bmp.PixelHeight * 0.60))
+$cropY = [int]([Math]::Round($bmp.PixelHeight * [double]$m.cropTopRatio))
+$cropH = [int]([Math]::Round($bmp.PixelHeight * [double]$m.cropHeightRatio))
+if ($cropY -lt 0) { $cropY = 0 }
+if ($cropY + $cropH -gt $bmp.PixelHeight) { $cropH = $bmp.PixelHeight - $cropY }
 $cropRect = New-Object System.Windows.Int32Rect(0, $cropY, $bmp.PixelWidth, $cropH)
 $cropped = New-Object System.Windows.Media.Imaging.CroppedBitmap($bmp, $cropRect)
 
 $dv = New-Object System.Windows.Media.DrawingVisual
 $dc = $dv.RenderOpen()
 
-# Deep dark night background matching cover palette
-$bgBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(11, 14, 18))
+$bgBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb([byte]$m.bgR, [byte]$m.bgG, [byte]$m.bgB))
 $dc.DrawRectangle($bgBrush, $null, (New-Object System.Windows.Rect(0, 0, $w, $h)))
 
-$bannerW = if ($w -gt $h) { [double]($w * 0.84) } else { [double]$w }
+$bannerW = if ($w -gt $h) { [double]($w * 0.84) } else { [double]($w * [double]$m.portraitWidthScale) }
 $bannerH = [double]($bannerW * ($cropH / $bmp.PixelWidth))
 $bannerX = [double](($w - $bannerW) / 2.0)
 $bannerY = if ($w -gt $h) { [double]($h * 0.08) } elseif ($w -eq $h) { [double]($h * 0.14) } else { [double]($h * 0.24) }
 
 $dc.DrawImage($cropped, (New-Object System.Windows.Rect($bannerX, $bannerY, $bannerW, $bannerH)))
 
-# Subtle gold separator line
-$goldColor = [System.Windows.Media.Color]::FromRgb(245, 196, 81)
+$goldColor = [System.Windows.Media.Color]::FromRgb([byte]$m.accR, [byte]$m.accG, [byte]$m.accB)
 $goldBrush = New-Object System.Windows.Media.SolidColorBrush $goldColor
 $lineW = [Math]::Min($w * 0.55, 520.0)
 $lineX = ($w - $lineW) / 2.0

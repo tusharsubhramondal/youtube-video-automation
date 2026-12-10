@@ -29,6 +29,36 @@ export interface TranscriptSceneItem {
   imageUrl?: string;
 }
 
+export type OutroChannel = 'none' | 'fisfisbangla' | 'rongintoon';
+
+const OUTRO_CHANNEL_CONFIGS: Record<
+  Exclude<OutroChannel, 'none'>,
+  {
+    label: string;
+    coverFile: string;
+    voiceFile: string;
+    defaultHandle: string;
+    fallbackText: string;
+  }
+> = {
+  fisfisbangla: {
+    label: '@fisfisbangla',
+    coverFile: 'fisfis_cover.jpg',
+    voiceFile: 'fisfis_outro_voice.mp3',
+    defaultHandle: '@fisfisbangla',
+    fallbackText:
+      'আরও এমন সুন্দর অডিও স্টোরি পেতে, প্লিজ লাইক, ফলো এবং শেয়ার করতে ভুলবেন না। ফিসফিস বাংলা!',
+  },
+  rongintoon: {
+    label: 'রঙিনটুন (@rongintoon)',
+    coverFile: 'rongintoon_cover.jpg',
+    voiceFile: 'rongintoon_outro_voice.wav',
+    defaultHandle: '@rongintoon',
+    fallbackText:
+      'এরকম আরও মজার কার্টুন গল্প পেতে রঙিনটুন পেজটা ফলো করুন! আর লাইক, কমেন্ট, শেয়ার করে ভালো থাকুন।',
+  },
+};
+
 export interface TranscriptVideoItem {
   id: string;
   title: string;
@@ -44,6 +74,7 @@ export interface TranscriptVideoItem {
   voiceStyle?: string;
   fitToAudio?: boolean;
   includeOutro?: boolean;
+  outroChannel?: OutroChannel;
   bgmUrl?: string | null;
   bgmVolume: number;
   totalDuration: number;
@@ -1087,6 +1118,7 @@ async function processTranscriptJob(
     voiceStyle?: string;
     fitToAudio: boolean;
     includeOutro: boolean;
+    outroChannel: OutroChannel;
     bgmUrl?: string | null;
     bgmVolume: number;
   }
@@ -1260,15 +1292,23 @@ async function processTranscriptJob(
     const stitchImages = [...localSceneImages];
     const stitchDurations = [...durations];
 
-    if (payload.includeOutro) {
-      const outroCover = resolveOutroAsset('fisfis_cover.jpg');
-      let outroVoice = resolveOutroAsset('fisfis_outro_voice.mp3');
+    const activeOutroChannel: OutroChannel =
+      payload.outroChannel && payload.outroChannel !== 'none'
+        ? payload.outroChannel
+        : payload.includeOutro
+          ? 'fisfisbangla'
+          : 'none';
+
+    if (activeOutroChannel !== 'none') {
+      const channelCfg = OUTRO_CHANNEL_CONFIGS[activeOutroChannel];
+      const outroCover = resolveOutroAsset(channelCfg.coverFile);
+      let outroVoice = resolveOutroAsset(channelCfg.voiceFile);
 
       if (!outroVoice) {
         try {
-          const generatedOutroMp3 = path.join(jobDir, 'fisfis_outro_voice.mp3');
+          const generatedOutroMp3 = path.join(jobDir, `${activeOutroChannel}_outro_voice.mp3`);
           await edgeTtsProvider.generateSpeech({
-            text: 'আরও এমন সুন্দর অডিও স্টোরি পেতে, প্লিজ লাইক, ফলো এবং শেয়ার করতে ভুলবেন না। ফিসফিস বাংলা!',
+            text: channelCfg.fallbackText,
             voiceStyle: 'bn-IN-TanishaaNeural',
             language: 'Bengali',
             outputPath: generatedOutroMp3,
@@ -1280,14 +1320,15 @@ async function processTranscriptJob(
       }
 
       if (outroCover && outroVoice && fs.existsSync(outroVoice)) {
-        job.message = 'Adding @fisfisbangla outro card & voiceover...';
+        job.message = `Adding ${channelCfg.label} outro card & voiceover...`;
         const outroCardPath = path.join(jobDir, 'outro_card.png');
         await renderOutroCardPng({
           coverPath: outroCover,
           outputPath: outroCardPath,
           width: ratioCfg.renderW,
           height: ratioCfg.renderH,
-          handleText: payload.watermark || '@fisfisbangla',
+          handleText: payload.watermark || channelCfg.defaultHandle,
+          channel: activeOutroChannel,
         });
 
         const outroVoiceDur = await probeMediaDuration(outroVoice);
@@ -1342,7 +1383,8 @@ async function processTranscriptJob(
       audioMode: payload.audioMode,
       voiceStyle: payload.voiceStyle,
       fitToAudio: payload.fitToAudio,
-      includeOutro: payload.includeOutro,
+      includeOutro: activeOutroChannel !== 'none',
+      outroChannel: activeOutroChannel,
       bgmUrl: payload.bgmUrl || null,
       bgmVolume: payload.bgmVolume,
       totalDuration: renderedDuration,
@@ -1415,7 +1457,8 @@ router.post('/generate', (req: Request, res: Response) => {
     audioMode = 'bgm',
     voiceStyle,
     fitToAudio = true,
-    includeOutro = true,
+    includeOutro,
+    outroChannel,
     bgmUrl = null,
     bgmVolume = 0.25,
   } = req.body || {};
@@ -1434,6 +1477,13 @@ router.post('/generate', (req: Request, res: Response) => {
     secondsPerScene !== undefined && secondsPerScene !== null && secondsPerScene !== ''
       ? Math.min(12, Math.max(2.5, Number(secondsPerScene)))
       : undefined;
+  const safeOutroChannel: OutroChannel =
+    outroChannel === 'fisfisbangla' || outroChannel === 'rongintoon' || outroChannel === 'none'
+      ? outroChannel
+      : includeOutro === true
+        ? 'fisfisbangla'
+        : 'none';
+  const safeIncludeOutro = safeOutroChannel !== 'none';
   const safeBgmVol = Math.min(1, Math.max(0, Number(bgmVolume ?? 0.25)));
 
   const jobId = `tv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1461,7 +1511,8 @@ router.post('/generate', (req: Request, res: Response) => {
     audioMode: safeAudioMode,
     voiceStyle: typeof voiceStyle === 'string' && voiceStyle.trim() ? voiceStyle.trim() : undefined,
     fitToAudio: Boolean(fitToAudio),
-    includeOutro: Boolean(includeOutro),
+    includeOutro: safeIncludeOutro,
+    outroChannel: safeOutroChannel,
     bgmUrl: typeof bgmUrl === 'string' && bgmUrl.trim() ? bgmUrl.trim() : null,
     bgmVolume: safeBgmVol,
   });

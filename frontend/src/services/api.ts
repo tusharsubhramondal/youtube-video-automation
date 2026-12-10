@@ -331,6 +331,8 @@ export interface TranscriptSceneItem {
   imageUrl?: string;
 }
 
+export type OutroChannel = 'none' | 'fisfisbangla' | 'rongintoon';
+
 export interface TranscriptVideoItem {
   id: string;
   title: string;
@@ -346,6 +348,7 @@ export interface TranscriptVideoItem {
   voiceStyle?: string;
   fitToAudio?: boolean;
   includeOutro?: boolean;
+  outroChannel?: OutroChannel;
   bgmUrl?: string | null;
   bgmVolume: number;
   totalDuration: number;
@@ -386,6 +389,7 @@ export const transcriptStudioService = {
     voiceStyle?: string;
     fitToAudio?: boolean;
     includeOutro?: boolean;
+    outroChannel?: OutroChannel;
     bgmUrl?: string | null;
     bgmVolume: number;
   }): Promise<TranscriptJobState> => {
