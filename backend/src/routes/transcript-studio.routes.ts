@@ -20,6 +20,7 @@ import {
 const router = Router();
 const cloudflareImageProvider = new CloudflareImageProvider();
 const edgeTtsProvider = new EdgeTTSProvider();
+const MAX_STUDIO_SCENES = 45;
 
 export interface TranscriptSceneItem {
   sceneNumber: number;
@@ -86,6 +87,7 @@ export interface TranscriptVideoItem {
   bgmUrl?: string | null;
   bgmVolume: number;
   hasOriginalAudioBackup?: boolean;
+  hasPreWatermarkBackup?: boolean;
   socialMetadata?: TranscriptSocialMetadata;
   totalDuration: number;
   videoUrl: string;
@@ -177,6 +179,64 @@ function writeHistory(items: TranscriptVideoItem[]) {
 
 function escapeFfmpegPath(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+}
+
+function resolveCurrentVideoPath(
+  target: TranscriptVideoItem,
+  jobDir: string,
+  safeId: string
+): string {
+  const fromUrl = target.videoUrl ? resolveAssetLocalPath(target.videoUrl) : null;
+  if (fromUrl && fs.existsSync(fromUrl)) {
+    return fromUrl;
+  }
+  return path.join(jobDir, `${safeId}.mp4`);
+}
+
+async function commitUpdatedVideoFile(
+  tempOutPath: string,
+  currentVideoPath: string,
+  jobDir: string,
+  safeId: string
+): Promise<string> {
+  const defaultDest = path.join(jobDir, `${safeId}.mp4`);
+  const candidates = currentVideoPath === defaultDest ? [defaultDest] : [defaultDest, currentVideoPath];
+
+  for (const dest of candidates) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        fs.renameSync(tempOutPath, dest);
+        return `/uploads/transcript-studio/${safeId}/${path.basename(dest)}?v=${Date.now()}`;
+      } catch (err: any) {
+        if ((err?.code === 'EPERM' || err?.code === 'EBUSY') && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 150));
+          continue;
+        }
+        if (err?.code === 'EPERM' || err?.code === 'EBUSY') {
+          break;
+        }
+        throw err;
+      }
+    }
+  }
+
+  // Browser <video> preview holds an open read lock on Windows; serve the new versioned file cleanly instead.
+  const finalName = path.basename(tempOutPath);
+  try {
+    for (const entry of fs.readdirSync(jobDir)) {
+      if (
+        entry.endsWith('.mp4') &&
+        entry !== finalName &&
+        entry !== 'pre_watermark_backup.mp4' &&
+        entry !== `${safeId}.mp4`
+      ) {
+        try {
+          fs.unlinkSync(path.join(jobDir, entry));
+        } catch {}
+      }
+    }
+  } catch {}
+  return `/uploads/transcript-studio/${safeId}/${finalName}?v=${Date.now()}`;
 }
 
 function formatAssTime(seconds: number): string {
@@ -398,10 +458,10 @@ function splitTranscriptFallback(
     }
   }
 
-  // Merge overly tiny lines or cap at 18 scenes to keep rendering fast
+  // Merge overly tiny lines or cap at 36 scenes for fallback splitting
   const merged: string[] = [];
   for (const c of chunks) {
-    if (merged.length >= 18) {
+    if (merged.length >= 36) {
       merged[merged.length - 1] = `${merged[merged.length - 1]} ${c}`.trim();
     } else if (c.length < 10 && merged.length > 0 && merged[merged.length - 1].length < 48) {
       merged[merged.length - 1] = `${merged[merged.length - 1]} ${c}`.trim();
@@ -444,17 +504,21 @@ async function planTranscriptScenes(
 
   // 1. Timestamp-driven mode: keep exact parsed block captions and durations
   if (parsedInput.hasTimestamps && parsedInput.blocks.length > 0) {
-    const blocks = parsedInput.blocks.slice(0, 20);
+    const blocks = parsedInput.blocks.slice(0, MAX_STUDIO_SCENES);
     let title = blocks[0].captionText.slice(0, 42);
     const visualMap = new Map<number, string>();
 
     try {
       const llm = await getLLMProvider('SCRIPT');
       if (llm.generateText) {
-        const blockListText = blocks
-          .map((b) => `Scene ${b.sceneNumber} (${b.durationSeconds}s): ${b.contextText}`)
-          .join('\n\n');
-        const prompt = `You are a visual director creating one English illustration prompt for each numbered transcript scene below.
+        // Batch LLM prompt generation in chunks of 20 scenes so long stories never truncate
+        const batchSize = 20;
+        for (let start = 0; start < blocks.length; start += batchSize) {
+          const chunk = blocks.slice(start, start + batchSize);
+          const blockListText = chunk
+            .map((b) => `Scene ${b.sceneNumber} (${b.durationSeconds}s): ${b.contextText}`)
+            .join('\n\n');
+          const prompt = `You are a visual director creating one English illustration prompt for each numbered transcript scene below.
 
 SCENES:
 ${blockListText}
@@ -463,9 +527,9 @@ TARGET VISUAL STYLE:
 ${styleCfg.label} (${styleCfg.suffix})
 
 RULES:
-- Return exactly ${blocks.length} visual prompts matching Scene 1..${blocks.length}.
+- Return exactly ${chunk.length} visual prompts matching Scene ${chunk[0].sceneNumber}..${chunk[chunk.length - 1].sceneNumber}.
 - Each "visualPrompt" MUST BE IN ENGLISH, describing concrete emotional scenery, lighting, and characters fitting that scene, ending with: "${styleCfg.suffix}".
-- Suggest a short "title" (3-6 words) in the caption language.
+${start === 0 ? '- Suggest a short "title" (3-6 words) in the caption language.' : '- Omit "title" or repeat the same title.'}
 
 Return ONLY valid JSON:
 {
@@ -474,16 +538,20 @@ Return ONLY valid JSON:
     { "sceneNumber": number, "visualPrompt": string }
   ]
 }`;
-        const raw = await llm.generateText(prompt);
-        const parsed = safeParseJson<any>(raw);
-        if (parsed?.title) title = String(parsed.title).trim() || title;
-        const rawScenes = Array.isArray(parsed) ? parsed : parsed?.scenes;
-        if (Array.isArray(rawScenes)) {
-          rawScenes.forEach((s: any, idx: number) => {
-            const num = typeof s?.sceneNumber === 'number' ? s.sceneNumber : idx + 1;
-            const vp = String(s?.visualPrompt || '').trim();
-            if (vp) visualMap.set(num, vp);
-          });
+          const raw = await llm.generateText(prompt);
+          const parsed = safeParseJson<any>(raw);
+          if (start === 0 && parsed?.title) {
+            title = String(parsed.title).trim() || title;
+          }
+          const rawScenes = Array.isArray(parsed) ? parsed : parsed?.scenes;
+          if (Array.isArray(rawScenes)) {
+            rawScenes.forEach((s: any, idx: number) => {
+              const fallbackNum = chunk[idx]?.sceneNumber ?? start + idx + 1;
+              const num = typeof s?.sceneNumber === 'number' ? s.sceneNumber : fallbackNum;
+              const vp = String(s?.visualPrompt || '').trim();
+              if (vp) visualMap.set(num, vp);
+            });
+          }
         }
       }
     } catch (err: any) {
@@ -521,7 +589,7 @@ TARGET VISUAL STYLE:
 ${styleCfg.label} (${styleCfg.suffix})
 
 STRICT RULES:
-1. Keep 100% of the pasted transcript's meaning and EXACT original words/language in "captionText" — NEVER translate, rewrite, or paraphrase the user's words! Split naturally into poetic/readable 1-to-2 line caption beats (roughly 5 to 16 words per beat, between 2 and 16 scenes total; if the user wrote separate short lines, follow their line breaks cleanly).
+1. Keep 100% of the pasted transcript's meaning and EXACT original words/language in "captionText" — NEVER translate, rewrite, or paraphrase the user's words! Split naturally into poetic/readable 1-to-2 line caption beats (roughly 5 to 16 words per beat, between 2 and ${MAX_STUDIO_SCENES} scenes total; if the user wrote separate short lines, follow their line breaks cleanly).
 2. For each scene, write a vivid "visualPrompt" ALWAYS IN ENGLISH describing a specific concrete visual setting, lighting, character pose or scenery that emotionally matches that exact line (e.g. a lone figure on a rooftop under starry twilight, rain reflecting orange streetlights, two silhouettes sitting by a warm lamp, etc.), ending with the style aesthetic: "${styleCfg.suffix}".
 3. Suggest a concise short "title" (3-6 words) in the transcript's language.
 4. Set "durationSeconds" between 3.5 and 6.0 based on reading pace.
@@ -545,7 +613,7 @@ Return ONLY valid JSON:
 
       if (Array.isArray(rawScenes) && rawScenes.length > 0) {
         const scenes: TranscriptSceneItem[] = rawScenes
-          .slice(0, 20)
+          .slice(0, MAX_STUDIO_SCENES)
           .map((s: any, idx: number) => {
             const caption = String(s?.captionText || '').trim();
             const dur =
@@ -601,6 +669,31 @@ function resizeAndCropImage(
       .on('end', () => resolve())
       .on('error', (err, _stdout, stderr) => {
         logger.error('[TranscriptStudio] FFmpeg stderr:', stderr || err.message);
+        reject(new Error(`${err.message}\n${stderr || ''}`));
+      })
+      .run();
+  });
+}
+
+function convertImageToBlurVertical(
+  inputPath: string,
+  outputPath: string,
+  width: number,
+  height: number
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    ffmpeg(inputPath)
+      .complexFilter([
+        '[0:v]split=2[bg][fg]',
+        `[bg]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=24:4,eq=brightness=-0.16:saturation=0.9[bgb]`,
+        `[fg]scale=${width}:${height}:force_original_aspect_ratio=decrease[fgs]`,
+        '[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1[vout]',
+      ])
+      .outputOptions(['-map', '[vout]', '-frames:v', '1'])
+      .output(outputPath)
+      .on('end', () => resolve())
+      .on('error', (err, _stdout, stderr) => {
+        logger.error('[TranscriptStudio] Blur vertical FFmpeg stderr:', stderr || err.message);
         reject(new Error(`${err.message}\n${stderr || ''}`));
       })
       .run();
@@ -1058,9 +1151,13 @@ export function stitchTranscriptVideo(params: {
       }
     }
 
+    const filterScriptPath = path.join(path.dirname(outputPath), 'filter_complex.txt');
+    fs.writeFileSync(filterScriptPath, filters.join(';\n'), 'utf-8');
+
     cmd
-      .complexFilter(filters)
       .outputOptions([
+        '-filter_complex_script',
+        filterScriptPath,
         '-map',
         '[vout]',
         '-map',
@@ -1433,6 +1530,252 @@ async function processTranscriptJob(
   }
 }
 
+async function processConvertVerticalJob(
+  jobId: string,
+  sourceItem: TranscriptVideoItem,
+  fitMode: 'blur_fit' | 'crop_fill'
+) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+
+  const { dir } = getStoragePaths();
+  const sourceId = path.basename(sourceItem.id);
+  const sourceDir = path.join(dir, sourceId);
+  const sourceVideoPath = resolveCurrentVideoPath(sourceItem, sourceDir, sourceId);
+  const jobDir = path.join(dir, jobId);
+
+  if (!fs.existsSync(jobDir)) {
+    fs.mkdirSync(jobDir, { recursive: true });
+  }
+
+  try {
+    if (!fs.existsSync(sourceVideoPath)) {
+      throw new Error('Source MP4 file not found on disk');
+    }
+
+    const ratioCfg = ASPECT_CONFIGS['9:16'];
+    const convertedScenes: TranscriptSceneItem[] = [];
+    const localSceneImages: string[] = [];
+
+    job.status = 'planning';
+    job.progress = 10;
+    job.totalScenes = sourceItem.scenes.length;
+    job.message = `Reframing ${sourceItem.scenes.length} scenes to 9:16 (${fitMode === 'blur_fit' ? 'Blurred Frame' : 'Full-Screen Crop'})...`;
+
+    for (let i = 0; i < sourceItem.scenes.length; i++) {
+      const sc = sourceItem.scenes[i];
+      const byUrl = sc.imageUrl ? resolveAssetLocalPath(sc.imageUrl) : null;
+      const byName = path.join(sourceDir, `scene_${sc.sceneNumber}.png`);
+      const srcImgPath = byUrl && fs.existsSync(byUrl) ? byUrl : fs.existsSync(byName) ? byName : null;
+      if (!srcImgPath) {
+        throw new Error(`Scene image #${sc.sceneNumber} not found for 9:16 conversion`);
+      }
+
+      const outFilename = `scene_${sc.sceneNumber}.png`;
+      const outImgPath = path.join(jobDir, outFilename);
+      if (fitMode === 'blur_fit') {
+        await convertImageToBlurVertical(srcImgPath, outImgPath, ratioCfg.renderW, ratioCfg.renderH);
+      } else {
+        await resizeAndCropImage(srcImgPath, outImgPath, ratioCfg.renderW, ratioCfg.renderH);
+      }
+
+      localSceneImages.push(outImgPath);
+      convertedScenes.push({
+        ...sc,
+        imageUrl: `/uploads/transcript-studio/${jobId}/${outFilename}`,
+      });
+      job.completedScenes = i + 1;
+      job.progress = 10 + Math.round(((i + 1) / Math.max(1, sourceItem.scenes.length)) * 35);
+    }
+
+    job.scenes = convertedScenes;
+    job.status = 'stitching';
+    job.progress = 50;
+    job.message = 'Extracting audio & rendering 9:16 captions...';
+
+    const { duration: sourceDur, hasAudio } = await probeMediaInfo(sourceVideoPath);
+    let extractedAudioPath: string | null = null;
+    if (hasAudio) {
+      extractedAudioPath = path.join(jobDir, 'converted_audio.wav');
+      await new Promise<void>((resolve, reject) => {
+        ffmpeg(sourceVideoPath)
+          .noVideo()
+          .outputOptions(['-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2'])
+          .output(extractedAudioPath!)
+          .on('end', () => resolve())
+          .on('error', (err) => reject(err))
+          .run();
+      });
+    }
+
+    let durations = convertedScenes.map((s) => Math.max(1.5, Number(s.durationSeconds) || 4.5));
+    const stitchImages = [...localSceneImages];
+    const stitchDurations = [...durations];
+    const mainSceneSum = durations.reduce((a, b) => a + b, 0);
+    const actualAudioDur = extractedAudioPath ? await probeMediaDuration(extractedAudioPath) : sourceDur;
+
+    const activeOutroChannel: OutroChannel =
+      sourceItem.outroChannel && sourceItem.outroChannel !== 'none'
+        ? sourceItem.outroChannel
+        : sourceItem.includeOutro
+          ? 'fisfisbangla'
+          : 'none';
+
+    let watermarkEndTime: number | undefined;
+    const outroExtraDur = actualAudioDur > 0 && mainSceneSum > 0 ? actualAudioDur - mainSceneSum : 0;
+
+    if (activeOutroChannel !== 'none' && outroExtraDur > 1.5) {
+      const channelCfg = OUTRO_CHANNEL_CONFIGS[activeOutroChannel];
+      const outroCover = resolveOutroAsset(channelCfg.coverFile);
+      if (outroCover) {
+        const outroCardPath = path.join(jobDir, 'outro_card.png');
+        await renderOutroCardPng({
+          coverPath: outroCover,
+          outputPath: outroCardPath,
+          width: ratioCfg.renderW,
+          height: ratioCfg.renderH,
+          handleText: sourceItem.watermark || channelCfg.defaultHandle,
+          channel: activeOutroChannel,
+        });
+        stitchImages.push(outroCardPath);
+        stitchDurations.push(Number(outroExtraDur.toFixed(2)));
+        watermarkEndTime = mainSceneSum;
+      }
+    } else if (actualAudioDur > 2.0 && mainSceneSum > 0 && Math.abs(actualAudioDur - mainSceneSum) > 0.3) {
+      const scale = actualAudioDur / mainSceneSum;
+      durations = durations.map((d) => Number(Math.max(1.5, d * scale).toFixed(2)));
+      const scaledSum = durations.reduce((a, b) => a + b, 0);
+      const diff = Number((actualAudioDur - scaledSum).toFixed(2));
+      durations[durations.length - 1] = Math.max(1.5, Number((durations[durations.length - 1] + diff).toFixed(2)));
+      convertedScenes.forEach((s, idx) => {
+        s.durationSeconds = durations[idx];
+        stitchDurations[idx] = durations[idx];
+      });
+    }
+
+    const totalMainDuration = durations.reduce((acc, d) => acc + d, 0);
+    const targetCaptionPos: 'center' | 'bottom' =
+      fitMode === 'blur_fit' ? 'bottom' : sourceItem.captionPosition || 'center';
+    const maxChars = 24;
+
+    const timedOverlaySpecs: CaptionOverlaySpec[] = [];
+    let cursor = 0;
+    for (let i = 0; i < convertedScenes.length; i++) {
+      const sceneStart = cursor + 0.1;
+      const sceneEnd = cursor + durations[i] - (i === convertedScenes.length - 1 ? 0.25 : 0.1);
+      const subSegments = splitLongCaptionSegments(
+        convertedScenes[i].captionText,
+        sceneStart,
+        Math.max(sceneStart + 0.8, sceneEnd),
+        maxChars
+      );
+      subSegments.forEach((seg, subIdx) => {
+        timedOverlaySpecs.push({
+          id: `s${i + 1}_${subIdx + 1}`,
+          text: seg.captionText,
+          startTime: seg.startTime,
+          endTime: seg.endTime,
+        });
+      });
+      cursor += durations[i];
+    }
+
+    let captionOverlays: CaptionOverlaySpec[] = [];
+    let watermarkPngPath: string | undefined;
+    let assPath: string | undefined;
+
+    if (process.platform === 'win32') {
+      const renderedOverlays = await renderCaptionPngOverlays({
+        captions: timedOverlaySpecs,
+        watermark: sourceItem.watermark || '',
+        width: ratioCfg.renderW,
+        height: ratioCfg.renderH,
+        captionPosition: targetCaptionPos,
+        outputDir: path.join(jobDir, 'overlays'),
+      });
+      captionOverlays = renderedOverlays.captions;
+      watermarkPngPath = renderedOverlays.watermarkPngPath;
+    } else {
+      const assContent = buildAssSubtitles({
+        scenes: convertedScenes.map((s, idx) => ({
+          captionText: s.captionText,
+          startTime: timedOverlaySpecs.find((t) => t.id.startsWith(`s${idx + 1}_`))?.startTime || 0,
+          endTime:
+            [...timedOverlaySpecs].reverse().find((t) => t.id.startsWith(`s${idx + 1}_`))?.endTime ||
+            totalMainDuration,
+        })),
+        totalDuration: totalMainDuration,
+        width: ratioCfg.renderW,
+        height: ratioCfg.renderH,
+        aspectRatio: '9:16',
+        captionPosition: targetCaptionPos,
+        watermark: sourceItem.watermark || '',
+      });
+      assPath = path.join(jobDir, 'captions.ass');
+      fs.writeFileSync(assPath, `\uFEFF${assContent}`, 'utf-8');
+    }
+
+    job.progress = 65;
+    job.message = 'Stitching 9:16 MP4 (no AI regeneration needed)...';
+
+    const outputFilename = `${jobId}.mp4`;
+    const outputPath = path.join(jobDir, outputFilename);
+
+    const renderedDuration = await stitchTranscriptVideo({
+      imagePaths: stitchImages,
+      durations: stitchDurations,
+      assPath,
+      captionOverlays,
+      watermarkPngPath,
+      watermarkEndTime,
+      outputPath,
+      width: ratioCfg.renderW,
+      height: ratioCfg.renderH,
+      transition: sourceItem.transition || 'fade',
+      prebuiltAudioPath: extractedAudioPath,
+      bgmVolume: sourceItem.bgmVolume ?? 0.25,
+      onProgress: (pct) => {
+        job.progress = Math.min(99, 65 + Math.round((pct / 100) * 34));
+      },
+    });
+
+    const newTitle = sourceItem.title.includes('(9:16)')
+      ? sourceItem.title
+      : `${sourceItem.title} (9:16)`;
+
+    const newItem: TranscriptVideoItem = {
+      ...sourceItem,
+      id: jobId,
+      title: newTitle,
+      aspectRatio: '9:16',
+      width: ratioCfg.renderW,
+      height: ratioCfg.renderH,
+      captionPosition: targetCaptionPos,
+      totalDuration: renderedDuration,
+      videoUrl: `/uploads/transcript-studio/${jobId}/${outputFilename}`,
+      thumbnailUrl: convertedScenes[0]?.imageUrl,
+      scenes: convertedScenes,
+      hasOriginalAudioBackup: false,
+      hasPreWatermarkBackup: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    const history = readHistory();
+    history.unshift(newItem);
+    writeHistory(history.slice(0, 50));
+
+    job.status = 'completed';
+    job.progress = 100;
+    job.message = '9:16 Reel version ready!';
+    job.result = newItem;
+  } catch (err: any) {
+    logger.error(`[TranscriptStudio] Convert 9:16 job ${jobId} failed:`, err);
+    job.status = 'failed';
+    job.error = err.message || 'Failed to convert video to 9:16';
+    job.message = job.error || 'Failed';
+  }
+}
+
 router.get('/history', (_req: Request, res: Response, next: NextFunction) => {
   try {
     res.json({ success: true, data: readHistory() });
@@ -1566,8 +1909,7 @@ router.post('/:id/remix-audio', async (req: Request, res: Response, next: NextFu
     const safeId = path.basename(id);
     const { dir } = getStoragePaths();
     const jobDir = path.join(dir, safeId);
-    const videoFilename = `${safeId}.mp4`;
-    const videoPath = path.join(jobDir, videoFilename);
+    const videoPath = resolveCurrentVideoPath(target, jobDir, safeId);
 
     if (!fs.existsSync(videoPath)) {
       return res.status(404).json({ success: false, error: 'Rendered MP4 file not found on disk' });
@@ -1713,15 +2055,15 @@ router.post('/:id/remix-audio', async (req: Request, res: Response, next: NextFu
         .run();
     });
 
-    // Atomically replace main MP4 so Download MP4 & history serve the updated file cleanly
-    fs.renameSync(tempOutPath, videoPath);
+    // Atomically replace main MP4 or serve a versioned file if Windows <video> preview holds a read lock
+    const updatedVideoUrl = await commitUpdatedVideoFile(tempOutPath, videoPath, jobDir, safeId);
 
     const updatedItem: TranscriptVideoItem = {
       ...target,
       bgmUrl: safeMode === 'restore' ? target.bgmUrl : cleanMusicUrl,
       bgmVolume: safeMode === 'restore' ? target.bgmVolume : safeVol,
       hasOriginalAudioBackup: fs.existsSync(backupAudioPath),
-      videoUrl: `/uploads/transcript-studio/${safeId}/${videoFilename}?v=${Date.now()}`,
+      videoUrl: updatedVideoUrl,
     };
     history[targetIdx] = updatedItem;
     writeHistory(history);
@@ -1730,6 +2072,228 @@ router.post('/:id/remix-audio', async (req: Request, res: Response, next: NextFu
   } catch (err) {
     next(err);
   }
+});
+
+router.post('/:id/remix-watermark', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    const rawWm = (req.body?.watermark ?? '') as string;
+    const cleanWm = String(rawWm).trim().replace(/[{}]/g, '').replace(/\r?\n/g, ' ');
+
+    const history = readHistory();
+    const targetIdx = history.findIndex((h) => h.id === id);
+    if (targetIdx === -1) {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+
+    const target = history[targetIdx];
+    const safeId = path.basename(id);
+    const { dir } = getStoragePaths();
+    const jobDir = path.join(dir, safeId);
+    const videoPath = resolveCurrentVideoPath(target, jobDir, safeId);
+    const wmBackupPath = path.join(jobDir, 'pre_watermark_backup.mp4');
+
+    if (!fs.existsSync(videoPath)) {
+      return res.status(404).json({ success: false, error: 'Rendered MP4 file not found on disk' });
+    }
+
+    // Save clean pre-watermark video once when original render had no watermark
+    if (!target.watermark?.trim() && !fs.existsSync(wmBackupPath)) {
+      fs.copyFileSync(videoPath, wmBackupPath);
+    }
+
+    // Empty watermark restores pre-watermark backup visuals while keeping current audio
+    if (!cleanWm) {
+      if (fs.existsSync(wmBackupPath)) {
+        const tempRestore = path.join(jobDir, `wm_restore_${Date.now()}.mp4`);
+        await new Promise<void>((resolve, reject) => {
+          ffmpeg()
+            .input(wmBackupPath)
+            .input(videoPath)
+            .outputOptions([
+              '-map',
+              '0:v:0',
+              '-map',
+              '1:a?',
+              '-c:v',
+              'copy',
+              '-c:a',
+              'copy',
+              '-movflags',
+              '+faststart',
+            ])
+            .output(tempRestore)
+            .on('end', () => resolve())
+            .on('error', (err) => reject(err))
+            .run();
+        });
+        const restoredVideoUrl = await commitUpdatedVideoFile(tempRestore, videoPath, jobDir, safeId);
+        const restoredItem: TranscriptVideoItem = {
+          ...target,
+          watermark: '',
+          hasPreWatermarkBackup: true,
+          videoUrl: restoredVideoUrl,
+        };
+        history[targetIdx] = restoredItem;
+        writeHistory(history);
+        return res.json({ success: true, data: restoredItem });
+      }
+      return res.status(400).json({ success: false, error: 'Please enter a watermark handle (e.g. @fisfisbangla)' });
+    }
+
+    const sourceVideoPath = fs.existsSync(wmBackupPath) ? wmBackupPath : videoPath;
+    const { duration: videoDur } = await probeMediaInfo(sourceVideoPath);
+    if (!videoDur || videoDur <= 0.1) {
+      return res.status(400).json({ success: false, error: 'Could not read video duration' });
+    }
+
+    const mainSceneSum = Array.isArray(target.scenes)
+      ? target.scenes.reduce((acc, s) => acc + Math.max(0, Number(s.durationSeconds) || 0), 0)
+      : 0;
+    const hasOutro = Boolean(
+      (target.includeOutro || (target.outroChannel && target.outroChannel !== 'none')) &&
+        mainSceneSum > 1 &&
+        videoDur - mainSceneSum > 1.5
+    );
+    const watermarkEndTime = hasOutro ? mainSceneSum : undefined;
+
+    const tempOutPath = path.join(jobDir, `wm_remixed_${Date.now()}.mp4`);
+
+    if (process.platform === 'win32') {
+      const rendered = await renderCaptionPngOverlays({
+        captions: [],
+        watermark: cleanWm,
+        width: target.width,
+        height: target.height,
+        captionPosition: target.captionPosition || 'center',
+        outputDir: path.join(jobDir, 'watermark_remix'),
+      });
+      if (!rendered.watermarkPngPath || !fs.existsSync(rendered.watermarkPngPath)) {
+        return res.status(500).json({ success: false, error: 'Failed to render watermark overlay PNG' });
+      }
+
+      const wmEnable =
+        typeof watermarkEndTime === 'number' && watermarkEndTime > 0
+          ? `:enable='between(t,0,${watermarkEndTime.toFixed(3)})'`
+          : '';
+
+      await new Promise<void>((resolve, reject) => {
+        ffmpeg()
+          .input(sourceVideoPath)
+          .input(videoPath)
+          .input(rendered.watermarkPngPath!)
+          .complexFilter([`[0:v][2:v]overlay=0:0:eof_action=repeat${wmEnable}[vout]`])
+          .outputOptions([
+            '-map',
+            '[vout]',
+            '-map',
+            '1:a?',
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-pix_fmt',
+            'yuv420p',
+            '-c:a',
+            'copy',
+            '-movflags',
+            '+faststart',
+          ])
+          .output(tempOutPath)
+          .on('end', () => resolve())
+          .on('error', (err, _stdout, stderr) => {
+            logger.error('[TranscriptStudio] Watermark remix FFmpeg error:', stderr || err.message);
+            reject(new Error(`Watermark remix failed: ${err.message}`));
+          })
+          .run();
+      });
+    } else {
+      const assContent = buildAssSubtitles({
+        scenes: [],
+        totalDuration: watermarkEndTime || videoDur,
+        width: target.width,
+        height: target.height,
+        aspectRatio: target.aspectRatio || '9:16',
+        captionPosition: target.captionPosition || 'center',
+        watermark: cleanWm,
+      });
+      const wmAssPath = path.join(jobDir, 'watermark_remix.ass');
+      fs.writeFileSync(wmAssPath, `\uFEFF${assContent}`, 'utf-8');
+      const escapedAss = escapeFfmpegPath(wmAssPath);
+
+      await new Promise<void>((resolve, reject) => {
+        ffmpeg()
+          .input(sourceVideoPath)
+          .videoFilters([`ass='${escapedAss}'`])
+          .outputOptions([
+            '-map',
+            '0:v:0',
+            '-map',
+            '0:a?',
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-pix_fmt',
+            'yuv420p',
+            '-c:a',
+            'copy',
+            '-movflags',
+            '+faststart',
+          ])
+          .output(tempOutPath)
+          .on('end', () => resolve())
+          .on('error', (err, _stdout, stderr) => {
+            logger.error('[TranscriptStudio] Watermark ASS remix FFmpeg error:', stderr || err.message);
+            reject(new Error(`Watermark remix failed: ${err.message}`));
+          })
+          .run();
+      });
+    }
+
+    const updatedVideoUrl = await commitUpdatedVideoFile(tempOutPath, videoPath, jobDir, safeId);
+
+    const updatedItem: TranscriptVideoItem = {
+      ...target,
+      watermark: cleanWm,
+      hasPreWatermarkBackup: fs.existsSync(wmBackupPath),
+      videoUrl: updatedVideoUrl,
+    };
+    history[targetIdx] = updatedItem;
+    writeHistory(history);
+
+    res.json({ success: true, data: updatedItem });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/convert-vertical', (req: Request, res: Response) => {
+  const { id } = req.params;
+  const rawMode = req.body?.fitMode;
+  const fitMode: 'blur_fit' | 'crop_fill' = rawMode === 'crop_fill' ? 'crop_fill' : 'blur_fit';
+
+  const history = readHistory();
+  const sourceItem = history.find((h) => h.id === id);
+  if (!sourceItem) {
+    return res.status(404).json({ success: false, error: 'Source video not found' });
+  }
+
+  const jobId = `tv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const initialJob: TranscriptJobState = {
+    id: jobId,
+    status: 'queued',
+    progress: 5,
+    message: 'Starting 16:9 to 9:16 conversion...',
+    totalScenes: sourceItem.scenes.length,
+    completedScenes: 0,
+    scenes: [],
+  };
+  jobs.set(jobId, initialJob);
+
+  void processConvertVerticalJob(jobId, sourceItem, fitMode);
+
+  res.status(202).json({ success: true, data: initialJob });
 });
 
 export function countWords(text: string): number {

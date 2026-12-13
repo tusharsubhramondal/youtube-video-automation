@@ -72,6 +72,10 @@ export const TranscriptStudio: React.FC = () => {
   const [remixVolume, setRemixVolume] = useState<number>(0.2);
   const [isUploadingRemixMusic, setIsUploadingRemixMusic] = useState(false);
   const [isRemixing, setIsRemixing] = useState(false);
+  const [remixWatermarkText, setRemixWatermarkText] = useState<string>('');
+  const [isRemixingWatermark, setIsRemixingWatermark] = useState(false);
+  const [verticalFitMode, setVerticalFitMode] = useState<'blur_fit' | 'crop_fill'>('blur_fit');
+  const [isStartingConvert, setIsStartingConvert] = useState(false);
 
   // On-demand Title, Description (<= 200 words) & Hashtags (<= 8)
   const [socialMeta, setSocialMeta] = useState<TranscriptSocialMetadata | null>(null);
@@ -95,7 +99,8 @@ export const TranscriptStudio: React.FC = () => {
 
   useEffect(() => {
     setSocialMeta(activeVideo?.socialMetadata || null);
-  }, [activeVideo?.id, activeVideo?.socialMetadata]);
+    setRemixWatermarkText(activeVideo?.watermark || watermark || '');
+  }, [activeVideo?.id, activeVideo?.socialMetadata, activeVideo?.watermark]);
 
   const loadHistory = async () => {
     try {
@@ -126,14 +131,37 @@ export const TranscriptStudio: React.FC = () => {
     }
   };
 
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!transcript.trim()) return;
-
+  const startPollingJob = (job: TranscriptJobState) => {
     if (pollRef.current) {
       window.clearInterval(pollRef.current);
       pollRef.current = null;
     }
+    setActiveJob(job);
+
+    pollRef.current = window.setInterval(async () => {
+      try {
+        const latest = await transcriptStudioService.getJob(job.id);
+        setActiveJob(latest);
+
+        if (latest.status === 'completed' && latest.result) {
+          if (pollRef.current) window.clearInterval(pollRef.current);
+          pollRef.current = null;
+          setActiveVideo(latest.result);
+          setHistory((prev) => [latest.result!, ...prev.filter((v) => v.id !== latest.result!.id)]);
+        } else if (latest.status === 'failed') {
+          if (pollRef.current) window.clearInterval(pollRef.current);
+          pollRef.current = null;
+          setErrorMsg(latest.error || 'Generation failed');
+        }
+      } catch (pollErr: any) {
+        console.error('Polling error:', pollErr);
+      }
+    }, 1500);
+  };
+
+  const handleGenerate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transcript.trim()) return;
 
     setErrorMsg(null);
     try {
@@ -155,29 +183,25 @@ export const TranscriptStudio: React.FC = () => {
         bgmUrl,
         bgmVolume,
       });
-      setActiveJob(job);
-
-      pollRef.current = window.setInterval(async () => {
-        try {
-          const latest = await transcriptStudioService.getJob(job.id);
-          setActiveJob(latest);
-
-          if (latest.status === 'completed' && latest.result) {
-            if (pollRef.current) window.clearInterval(pollRef.current);
-            pollRef.current = null;
-            setActiveVideo(latest.result);
-            setHistory((prev) => [latest.result!, ...prev.filter((v) => v.id !== latest.result!.id)]);
-          } else if (latest.status === 'failed') {
-            if (pollRef.current) window.clearInterval(pollRef.current);
-            pollRef.current = null;
-            setErrorMsg(latest.error || 'Generation failed');
-          }
-        } catch (pollErr: any) {
-          console.error('Polling error:', pollErr);
-        }
-      }, 1500);
+      startPollingJob(job);
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to start generation');
+    }
+  };
+
+  const handleConvertVertical = async () => {
+    if (!activeVideo) return;
+    setIsStartingConvert(true);
+    setErrorMsg(null);
+    try {
+      const job = await transcriptStudioService.convertToVertical(activeVideo.id, {
+        fitMode: verticalFitMode,
+      });
+      startPollingJob(job);
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to convert video to 9:16');
+    } finally {
+      setIsStartingConvert(false);
     }
   };
 
@@ -229,6 +253,29 @@ export const TranscriptStudio: React.FC = () => {
       setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to remix audio');
     } finally {
       setIsRemixing(false);
+    }
+  };
+
+  const handleApplyWatermarkRemix = async (clear?: boolean) => {
+    if (!activeVideo) return;
+    const nextWm = clear ? '' : remixWatermarkText.trim();
+    if (!clear && !nextWm) {
+      setErrorMsg('Please enter a watermark handle (e.g. @fisfisbangla)');
+      return;
+    }
+    setIsRemixingWatermark(true);
+    setErrorMsg(null);
+    try {
+      const updated = await transcriptStudioService.remixWatermark(activeVideo.id, {
+        watermark: nextWm,
+      });
+      setActiveVideo(updated);
+      setRemixWatermarkText(updated.watermark || '');
+      setHistory((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to apply watermark');
+    } finally {
+      setIsRemixingWatermark(false);
     }
   };
 
@@ -704,6 +751,69 @@ export const TranscriptStudio: React.FC = () => {
                   </a>
                 </div>
 
+                {/* One-click Convert 16:9 / 1:1 -> 9:16 Reel without regenerating AI images */}
+                {activeVideo.aspectRatio !== '9:16' && (
+                  <div className="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-indigo-200">
+                        <Smartphone className="w-4 h-4 text-indigo-400" />
+                        <span>Convert {activeVideo.aspectRatio} → 9:16 Reels / Shorts</span>
+                      </div>
+                      <span className="text-[10px] text-indigo-300/80">
+                        Reuses existing AI scenes &amp; audio
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setVerticalFitMode('blur_fit')}
+                        className={`px-2.5 py-2 rounded-lg border text-left transition-all ${
+                          verticalFitMode === 'blur_fit'
+                            ? 'border-indigo-400 bg-indigo-500/20 text-white'
+                            : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <div className="text-[11px] font-semibold">Blurred Frame (Full Art)</div>
+                        <div className="text-[10px] text-slate-400">No characters cut off</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVerticalFitMode('crop_fill')}
+                        className={`px-2.5 py-2 rounded-lg border text-left transition-all ${
+                          verticalFitMode === 'crop_fill'
+                            ? 'border-indigo-400 bg-indigo-500/20 text-white'
+                            : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <div className="text-[11px] font-semibold">Full-Screen Crop</div>
+                        <div className="text-[10px] text-slate-400">Edge-to-edge 9:16 fill</div>
+                      </button>
+                    </div>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      onClick={handleConvertVertical}
+                      disabled={isStartingConvert || Boolean(activeJob && activeJob.status !== 'completed' && activeJob.status !== 'failed')}
+                      className="w-full"
+                    >
+                      {isStartingConvert ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                          Starting 9:16 Conversion...
+                        </>
+                      ) : (
+                        <>
+                          <Smartphone className="w-3.5 h-3.5 mr-1.5" />
+                          Create 9:16 Version
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                )}
+
                 {/* Add / Mix Background Music without regenerating visuals */}
                 <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -811,6 +921,70 @@ export const TranscriptStudio: React.FC = () => {
                       </>
                     )}
                   </Button>
+                </div>
+
+                {/* Add / Update Watermark Handle without regenerating scenes or audio */}
+                <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <Sparkles className="w-4 h-4 text-brand-400" />
+                      <span>Add / Update Watermark Handle (Keeps Audio &amp; Scenes)</span>
+                    </div>
+                    {activeVideo.hasPreWatermarkBackup && activeVideo.watermark && (
+                      <button
+                        type="button"
+                        onClick={() => handleApplyWatermarkRemix(true)}
+                        disabled={isRemixingWatermark}
+                        className="text-[11px] text-amber-300 hover:text-amber-200 underline disabled:opacity-50"
+                      >
+                        Remove Watermark
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {['@fisfisbangla', '@rongintoon'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setRemixWatermarkText(preset)}
+                        className={`px-2 py-0.5 rounded-md text-[11px] border transition-colors ${
+                          remixWatermarkText.trim() === preset
+                            ? 'border-brand-500 bg-brand-500/20 text-brand-200'
+                            : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={remixWatermarkText}
+                      onChange={(e) => setRemixWatermarkText(e.target.value)}
+                      placeholder="@fisfisbangla or @rongintoon"
+                      disabled={isRemixingWatermark}
+                      className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      onClick={() => handleApplyWatermarkRemix(false)}
+                      disabled={isRemixingWatermark || !remixWatermarkText.trim()}
+                    >
+                      {isRemixingWatermark ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                          Applying...
+                        </>
+                      ) : (
+                        'Apply Watermark'
+                      )}
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="space-y-2 max-h-60 overflow-y-auto pr-1">

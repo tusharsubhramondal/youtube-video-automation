@@ -4,13 +4,14 @@ import fs from 'fs';
 import { prisma } from '../services/prisma.service.js';
 import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
-import { resolveAssetLocalPath } from '../utils/storage.util.js';
+import { resolveAssetLocalPath, getProjectStoragePath } from '../utils/storage.util.js';
 import { upload } from '../middlewares/upload.middleware.js';
 import { getLLMProvider } from '../providers/llm/index.js';
 import { safeParseJson } from '../utils/json.util.js';
 import { metaGraphProvider } from '../providers/meta/meta.provider.js';
 import { getYouTubeProvider } from '../providers/youtube/index.js';
 import { publishingAgent } from '../agents/publishing.agent.js';
+import { SubtitleService } from '../services/subtitle.service.js';
 
 const router = Router();
 
@@ -30,6 +31,11 @@ interface TranscriptHistoryEntry {
     description?: string;
     hashtags?: string[];
   };
+  scenes?: Array<{
+    sceneNumber: number;
+    captionText: string;
+    durationSeconds: number;
+  }>;
   createdAt: string;
 }
 
@@ -159,8 +165,13 @@ async function loadUnifiedVideos() {
       videoLocalPath: videoFile,
       thumbnailUrl: t.thumbnailUrl || null,
       channelHint: t.outroChannel && t.outroChannel !== 'none' ? t.outroChannel : 'Transcript Studio',
-      language: 'Bengali',
+      language: /[\u0980-\u09FF]/.test(t.transcript || t.title || '')
+        ? 'Bengali'
+        : /[\u0900-\u097F]/.test(t.transcript || t.title || '')
+          ? 'Hindi'
+          : 'English',
       transcriptOrTopic: t.transcript || t.title,
+      scenes: Array.isArray(t.scenes) ? t.scenes : [],
       defaults: {
         facebook: {
           title: baseTitle,
@@ -286,14 +297,105 @@ async function loadUnifiedVideos() {
   return items;
 }
 
+// Detect YouTube caption BCP-47 language from content
+function detectSrtLanguage(text: string, hintLang?: string): { code: string; trackName: string } {
+  if (/[\u0980-\u09FF]/.test(text)) return { code: 'bn', trackName: 'Bengali (Official)' };
+  if (/[\u0900-\u097F]/.test(text)) return { code: 'hi', trackName: 'Hindi (Official)' };
+  const l = (hintLang || '').toLowerCase();
+  if (l.includes('bengali') || l === 'bn') return { code: 'bn', trackName: 'Bengali (Official)' };
+  if (l.includes('hindi') || l === 'hi') return { code: 'hi', trackName: 'Hindi (Official)' };
+  return { code: 'en', trackName: 'English (Official)' };
+}
+
+// Generate or locate an .srt file on disk for any Publish Hub video item
+async function ensureSrtForHubVideo(target: any): Promise<{
+  srtPath: string;
+  language: string;
+  trackName: string;
+} | null> {
+  if (target.source === 'transcript') {
+    const scenes = Array.isArray(target.scenes) ? target.scenes : [];
+    const usable = scenes
+      .filter((s: any) => s?.captionText && String(s.captionText).trim())
+      .map((s: any, idx: number) => ({
+        sceneNumber: typeof s.sceneNumber === 'number' ? s.sceneNumber : idx + 1,
+        narrationText: String(s.captionText).trim(),
+        duration: Math.max(1, Number(s.durationSeconds || 4)),
+      }));
+
+    if (usable.length === 0) return null;
+
+    const jobDir = path.join(config.storage.uploadDir, 'transcript-studio', target.id);
+    if (!fs.existsSync(jobDir)) fs.mkdirSync(jobDir, { recursive: true });
+    const srtPath = path.join(jobDir, 'subtitles.srt');
+    SubtitleService.generateSrt(usable, srtPath, target.aspectRatio === '9:16');
+
+    const fullText = usable.map((u: any) => u.narrationText).join(' ');
+    const lang = detectSrtLanguage(fullText, target.language);
+    return { srtPath, language: lang.code, trackName: lang.trackName };
+  }
+
+  // VideoProject source
+  const subDir = getProjectStoragePath(target.id, 'subtitles');
+  if (fs.existsSync(subDir)) {
+    const files = fs.readdirSync(subDir).filter((f) => f.endsWith('.srt'));
+    if (files.length > 0) {
+      const existingPath = path.join(subDir, files[files.length - 1]);
+      const lang = detectSrtLanguage(target.transcriptOrTopic || '', target.language);
+      return { srtPath: existingPath, language: lang.code, trackName: lang.trackName };
+    }
+  }
+
+  const dbScenes = await prisma.videoScene.findMany({
+    where: { projectId: target.id },
+    orderBy: { sceneNumber: 'asc' },
+  });
+  if (dbScenes.length === 0) return null;
+
+  const srtPath = path.join(subDir, `subtitles_${target.id}.srt`);
+  SubtitleService.generateSrt(
+    dbScenes.map((s) => ({
+      sceneNumber: s.sceneNumber,
+      narrationText: s.narrationText,
+      duration: s.duration,
+    })),
+    srtPath,
+    target.aspectRatio === '9:16'
+  );
+  const lang = detectSrtLanguage(dbScenes.map((s) => s.narrationText).join(' '), target.language);
+  return { srtPath, language: lang.code, trackName: lang.trackName };
+}
+
 // GET /api/publish-hub/videos - All rendered videos across Transcript Studio & Video Projects
 router.get('/videos', async (_req: Request, res: Response, next: NextFunction) => {
   try {
     const videos = await loadUnifiedVideos();
     res.json({
       success: true,
-      data: videos.map(({ videoLocalPath: _omit, ...publicItem }) => publicItem),
+      data: videos.map(({ videoLocalPath: _omit, scenes: _omitScenes, ...publicItem }) => publicItem),
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/publish-hub/srt/:source/:id - Generate & download .srt subtitle file for a video
+router.get('/srt/:source/:id', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { source, id } = req.params;
+    const videos = await loadUnifiedVideos();
+    const target = videos.find((v) => v.source === source && v.id === id);
+    if (!target) {
+      return res.status(404).json({ success: false, error: 'Video not found.' });
+    }
+
+    const srt = await ensureSrtForHubVideo(target);
+    if (!srt || !fs.existsSync(srt.srtPath)) {
+      return res.status(404).json({ success: false, error: 'No caption scenes available to build SRT.' });
+    }
+
+    const safeName = (target.title || id).replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || id;
+    return res.download(srt.srtPath, `${safeName}.srt`);
   } catch (error) {
     next(error);
   }
@@ -611,6 +713,8 @@ router.post('/publish', async (req: Request, res: Response, next: NextFunction) 
           const categoryId = youtube.categoryId || target.defaults.youtube.categoryId || '24';
           const thumbDisk = resolveFileOnDisk(youtube.customThumbnailUrl || target.thumbnailUrl);
 
+          const uploadSubs = youtube.uploadSubtitles !== false;
+
           if (target.source === 'project') {
             const pub = await publishingAgent.publishVideo({
               projectId: target.id,
@@ -620,7 +724,7 @@ router.post('/publish', async (req: Request, res: Response, next: NextFunction) 
               tags: tagList.join(', '),
               categoryId,
               privacyStatus: (youtube.privacyStatus || 'PRIVATE') as 'PRIVATE' | 'UNLISTED' | 'PUBLIC',
-              uploadSubtitles: true,
+              uploadSubtitles: uploadSubs,
               userApproved: true,
             });
             return {
@@ -628,7 +732,17 @@ router.post('/publish', async (req: Request, res: Response, next: NextFunction) 
               channelTitle: ytAccount.channelTitle,
               videoId: pub.youtubeVideoId,
               url: pub.youtubeUrl,
+              subtitlesUploaded: Boolean(pub.captionTrack),
             };
+          }
+
+          let srtInfo: { srtPath: string; language: string; trackName: string } | null = null;
+          if (uploadSubs) {
+            try {
+              srtInfo = await ensureSrtForHubVideo(target);
+            } catch (srtErr: any) {
+              logger.warn(`[PublishHub] SRT generation warning for ${target.uid}: ${srtErr.message}`);
+            }
           }
 
           const provider = getYouTubeProvider({
@@ -645,6 +759,13 @@ router.post('/publish', async (req: Request, res: Response, next: NextFunction) 
             categoryId,
             privacyStatus: privacy,
             thumbnailPath: thumbDisk,
+            ...(srtInfo
+              ? {
+                  subtitlePath: srtInfo.srtPath,
+                  subtitleLanguage: srtInfo.language,
+                  subtitleTrackName: srtInfo.trackName,
+                }
+              : {}),
             tokens: {
               access_token: ytAccount.accessToken,
               refresh_token: ytAccount.refreshToken,
@@ -665,6 +786,7 @@ router.post('/publish', async (req: Request, res: Response, next: NextFunction) 
             channelTitle: ytAccount.channelTitle,
             videoId: uploadRes.videoId,
             url: uploadRes.url,
+            subtitlesUploaded: Boolean(uploadRes.captionTrack),
           };
         } catch (err: any) {
           logger.error(`[PublishHub] YouTube publish failed for ${target.uid}: ${err.message}`);

@@ -55,11 +55,13 @@ router.post('/connect', async (req: Request, res: Response, next: NextFunction) 
       pageAccessToken.trim()
     );
 
+    const tokenToStore = pageDetails.resolvedPageToken || pageAccessToken.trim();
+
     const saved = await prisma.metaAccount.upsert({
       where: { pageId: pageDetails.pageId },
       update: {
         pageName: pageDetails.pageName,
-        pageAccessToken: pageAccessToken.trim(),
+        pageAccessToken: tokenToStore,
         avatarUrl: pageDetails.avatarUrl,
         instagramAccountId: pageDetails.instagramAccountId || null,
         instagramUsername: pageDetails.instagramUsername || null,
@@ -68,7 +70,7 @@ router.post('/connect', async (req: Request, res: Response, next: NextFunction) 
       create: {
         pageId: pageDetails.pageId,
         pageName: pageDetails.pageName,
-        pageAccessToken: pageAccessToken.trim(),
+        pageAccessToken: tokenToStore,
         avatarUrl: pageDetails.avatarUrl,
         instagramAccountId: pageDetails.instagramAccountId || null,
         instagramUsername: pageDetails.instagramUsername || null,

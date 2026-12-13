@@ -88,6 +88,7 @@ export const PublishHub: React.FC = () => {
   const [ytPrivacy, setYtPrivacy] = useState<'PRIVATE' | 'UNLISTED' | 'PUBLIC'>('PRIVATE');
   const [ytCategory, setYtCategory] = useState('24');
   const [ytAutoTagShorts, setYtAutoTagShorts] = useState(true);
+  const [ytUploadSubtitles, setYtUploadSubtitles] = useState(true);
 
   // Platform-wise Custom Metadata
   const [fbTitle, setFbTitle] = useState('');
@@ -325,6 +326,7 @@ export const PublishHub: React.FC = () => {
           privacyStatus: ytPrivacy,
           categoryId: ytCategory,
           autoTagShorts: ytAutoTagShorts,
+          uploadSubtitles: ytUploadSubtitles,
           customTitle: ytTitle,
           customDescription: ytDescription,
           customHashtags: ytHashtags,
@@ -421,10 +423,10 @@ export const PublishHub: React.FC = () => {
       </div>
 
       {/* Main Split Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT: Thumbnail Video Gallery */}
-        <div className="lg:col-span-5 space-y-4">
-          <Card className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* LEFT: Compact Thumbnail Video Gallery */}
+        <div className="lg:col-span-4 space-y-3 xl:sticky xl:top-6">
+          <Card className="space-y-3 p-4">
             <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <div>
                 <h2 className="text-sm font-bold text-white flex items-center gap-2">
@@ -489,7 +491,7 @@ export const PublishHub: React.FC = () => {
                 <p>No rendered videos found matching your filter.</p>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-3 max-h-[680px] overflow-y-auto pr-1">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-2 max-h-[740px] overflow-y-auto pr-1">
                 {filteredVideos.map((item) => {
                   const isActive = activeUid === item.uid;
                   const isChecked = selectedUids.includes(item.uid);
@@ -501,16 +503,16 @@ export const PublishHub: React.FC = () => {
                     <div
                       key={item.uid}
                       onClick={() => handleSelectCard(item)}
-                      className={`group relative rounded-xl overflow-hidden border cursor-pointer transition-all bg-slate-950 ${
+                      className={`group relative rounded-lg overflow-hidden border cursor-pointer transition-all bg-slate-950 ${
                         isActive
-                          ? 'border-brand-500 ring-2 ring-brand-500/30 shadow-lg shadow-brand-500/10'
+                          ? 'border-brand-500 ring-2 ring-brand-500/30 shadow-md shadow-brand-500/10'
                           : isChecked
                             ? 'border-indigo-400/70'
                             : 'border-slate-800 hover:border-slate-700'
                       }`}
                     >
-                      {/* Thumbnail Box */}
-                      <div className="relative aspect-[4/3] bg-slate-900 overflow-hidden">
+                      {/* Compact Thumbnail Box */}
+                      <div className="relative h-24 bg-slate-900 overflow-hidden">
                         {item.thumbnailUrl ? (
                           <img
                             src={item.thumbnailUrl}
@@ -519,7 +521,7 @@ export const PublishHub: React.FC = () => {
                           />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-slate-600">
-                            <Film className="w-8 h-8" />
+                            <Film className="w-6 h-6" />
                           </div>
                         )}
                         <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-transparent to-slate-950/40" />
@@ -529,57 +531,60 @@ export const PublishHub: React.FC = () => {
                           type="button"
                           onClick={(e) => handleToggleCheckbox(e, item)}
                           title={isChecked ? 'Deselect from publish batch' : 'Include in publish batch'}
-                          className={`absolute top-2 left-2 w-5 h-5 rounded-md border flex items-center justify-center transition-colors ${
+                          className={`absolute top-1.5 left-1.5 w-4 h-4 rounded border flex items-center justify-center transition-colors ${
                             isChecked
                               ? 'bg-brand-500 border-brand-400 text-white'
                               : 'bg-slate-950/75 border-slate-600 text-transparent hover:border-white'
                           }`}
                         >
-                          <Check className="w-3.5 h-3.5" />
+                          <Check className="w-3 h-3" />
                         </button>
 
                         {/* Format & Duration pills */}
-                        <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-slate-950/80 border border-slate-700/80 text-[10px] font-mono text-slate-200">
+                        <span className="absolute top-1.5 right-1.5 px-1 py-0.5 rounded bg-slate-950/80 border border-slate-700/80 text-[9px] font-mono text-slate-200 leading-none">
                           {item.aspectRatio}
                         </span>
 
-                        <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-1">
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-950/85 text-[10px] font-mono text-white">
+                        <div className="absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1">
+                          <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-slate-950/85 text-[9px] font-mono text-white leading-none">
                             <Clock className="w-2.5 h-2.5 text-brand-400" />
                             {formatDuration(item.durationSeconds)}
                           </span>
 
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-0.5">
                             {hasFb && (
-                              <span className="px-1.5 py-0.5 rounded bg-blue-500/25 border border-blue-400/50 text-[9px] font-bold text-blue-200">
-                                FB ✓
+                              <span className="px-1 py-0.5 rounded bg-blue-500/25 border border-blue-400/50 text-[8px] font-bold text-blue-200 leading-none">
+                                FB
                               </span>
                             )}
                             {hasIg && (
-                              <span className="px-1.5 py-0.5 rounded bg-pink-500/25 border border-pink-400/50 text-[9px] font-bold text-pink-200">
-                                IG ✓
+                              <span className="px-1 py-0.5 rounded bg-pink-500/25 border border-pink-400/50 text-[8px] font-bold text-pink-200 leading-none">
+                                IG
                               </span>
                             )}
                             {hasYt && (
-                              <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/50 text-[9px] font-bold text-rose-200">
-                                YT ✓
+                              <span className="px-1 py-0.5 rounded bg-rose-500/25 border border-rose-400/50 text-[8px] font-bold text-rose-200 leading-none">
+                                YT
                               </span>
                             )}
                           </div>
                         </div>
                       </div>
 
-                      {/* Card Footer */}
-                      <div className="p-2.5 space-y-1">
-                        <p className="text-xs font-semibold text-white line-clamp-1">
+                      {/* Compact Card Footer */}
+                      <div className="p-1.5 space-y-0.5">
+                        <p className="text-[11px] font-semibold text-white line-clamp-1 leading-tight">
                           {item.title}
                         </p>
-                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <div className="flex items-center justify-between text-[9px] text-slate-400">
                           <span className="truncate">
-                            {item.source === 'transcript' ? 'Transcript' : 'Project'}
-                            {item.channelHint ? ` • ${item.channelHint}` : ''}
+                            {item.channelHint && item.channelHint !== 'Transcript Studio'
+                              ? item.channelHint
+                              : item.source === 'transcript'
+                                ? 'Transcript'
+                                : 'Project'}
                           </span>
-                          <span>{new Date(item.createdAt).toLocaleDateString()}</span>
+                          <span className="shrink-0 ml-1">{new Date(item.createdAt).toLocaleDateString()}</span>
                         </div>
                       </div>
                     </div>
@@ -591,7 +596,7 @@ export const PublishHub: React.FC = () => {
         </div>
 
         {/* RIGHT: Active Video Preview + Platform Selectors + Custom Metadata */}
-        <div className="lg:col-span-7 space-y-5">
+        <div className="lg:col-span-8 space-y-5">
           {activeVideo ? (
             <>
               {/* Preview + AI Metadata Fill */}
@@ -1187,40 +1192,65 @@ export const PublishHub: React.FC = () => {
                           />
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
-                          <label className="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={ytAutoTagShorts}
-                              onChange={(e) => setYtAutoTagShorts(e.target.checked)}
-                              disabled={!ytEnabled}
-                              className="h-3.5 w-3.5 rounded accent-rose-500"
-                            />
-                            <span>Auto-tag #Shorts (if 9:16 &le; 3 min)</span>
-                          </label>
+                        <div className="space-y-2 pt-1">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <label className="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={ytAutoTagShorts}
+                                onChange={(e) => setYtAutoTagShorts(e.target.checked)}
+                                disabled={!ytEnabled}
+                                className="h-3.5 w-3.5 rounded accent-rose-500"
+                              />
+                              <span>Auto-tag #Shorts (if 9:16 &le; 3 min)</span>
+                            </label>
 
-                          <div className="flex items-center gap-2">
-                            <input
-                              ref={ytThumbRef}
-                              type="file"
-                              accept="image/png,image/jpeg,image/webp"
-                              onChange={(e) => handleThumbnailUpload('yt', e)}
-                              className="hidden"
-                            />
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={!ytEnabled || isUploadingThumb === 'yt'}
-                              icon={<Upload className="w-3 h-3" />}
-                              onClick={() => ytThumbRef.current?.click()}
-                            >
-                              {isUploadingThumb === 'yt'
-                                ? 'Uploading...'
-                                : ytThumbUrl
-                                  ? 'Thumbnail Set ✓'
-                                  : 'Custom Thumbnail'}
-                            </Button>
+                            <label className="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={ytUploadSubtitles}
+                                onChange={(e) => setYtUploadSubtitles(e.target.checked)}
+                                disabled={!ytEnabled}
+                                className="h-3.5 w-3.5 rounded accent-rose-500"
+                              />
+                              <span>Upload .SRT Captions (SEO)</span>
+                            </label>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            {activeVideo && (
+                              <a
+                                href={`/api/publish-hub/srt/${activeVideo.source}/${activeVideo.id}`}
+                                download
+                                className="text-[11px] text-slate-300 hover:text-white underline"
+                              >
+                                Download .SRT File
+                              </a>
+                            )}
+
+                            <div className="flex items-center gap-2 ml-auto">
+                              <input
+                                ref={ytThumbRef}
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                onChange={(e) => handleThumbnailUpload('yt', e)}
+                                className="hidden"
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={!ytEnabled || isUploadingThumb === 'yt'}
+                                icon={<Upload className="w-3 h-3" />}
+                                onClick={() => ytThumbRef.current?.click()}
+                              >
+                                {isUploadingThumb === 'yt'
+                                  ? 'Uploading...'
+                                  : ytThumbUrl
+                                    ? 'Thumbnail Set ✓'
+                                    : 'Custom Thumbnail'}
+                              </Button>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -1353,16 +1383,23 @@ export const PublishHub: React.FC = () => {
                                 YouTube ({item.youtube.channelTitle || 'Channel'})
                               </div>
                               {item.youtube.ok ? (
-                                item.youtube.url && (
-                                  <a
-                                    href={item.youtube.url}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1 underline text-[11px] mt-1"
-                                  >
-                                    Watch on YouTube <ExternalLink className="w-3 h-3" />
-                                  </a>
-                                )
+                                <div className="space-y-1 mt-1">
+                                  {item.youtube.url && (
+                                    <a
+                                      href={item.youtube.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 underline text-[11px]"
+                                    >
+                                      Watch on YouTube <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                  {item.youtube.subtitlesUploaded && (
+                                    <p className="text-[10px] text-emerald-400">
+                                      SRT Captions Uploaded ✓
+                                    </p>
+                                  )}
+                                </div>
                               ) : (
                                 <p className="text-[11px] mt-1">{item.youtube.error}</p>
                               )}

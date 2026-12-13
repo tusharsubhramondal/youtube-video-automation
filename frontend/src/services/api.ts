@@ -360,6 +360,7 @@ export interface TranscriptVideoItem {
   bgmUrl?: string | null;
   bgmVolume: number;
   hasOriginalAudioBackup?: boolean;
+  hasPreWatermarkBackup?: boolean;
   socialMetadata?: TranscriptSocialMetadata;
   totalDuration: number;
   videoUrl: string;
@@ -429,6 +430,20 @@ export const transcriptStudioService = {
     }
   ): Promise<TranscriptVideoItem> => {
     const res = await api.post(`/transcript-studio/${id}/remix-audio`, payload);
+    return res.data.data;
+  },
+  remixWatermark: async (
+    id: string,
+    payload: { watermark: string }
+  ): Promise<TranscriptVideoItem> => {
+    const res = await api.post(`/transcript-studio/${id}/remix-watermark`, payload);
+    return res.data.data;
+  },
+  convertToVertical: async (
+    id: string,
+    payload?: { fitMode?: 'blur_fit' | 'crop_fill' }
+  ): Promise<TranscriptJobState> => {
+    const res = await api.post(`/transcript-studio/${id}/convert-vertical`, payload || {});
     return res.data.data;
   },
   generateSocialMetadataForVideo: async (
@@ -503,7 +518,14 @@ export interface PublishHubReport {
     title: string;
     facebook?: { ok: boolean; pageName?: string; mediaId?: string; url?: string; error?: string };
     instagram?: { ok: boolean; username?: string; mediaId?: string; url?: string; error?: string };
-    youtube?: { ok: boolean; channelTitle?: string; videoId?: string; url?: string; error?: string };
+    youtube?: {
+      ok: boolean;
+      channelTitle?: string;
+      videoId?: string;
+      url?: string;
+      subtitlesUploaded?: boolean;
+      error?: string;
+    };
   }>;
 }
 
@@ -552,6 +574,7 @@ export const publishHubService = {
       privacyStatus: 'PRIVATE' | 'UNLISTED' | 'PUBLIC';
       categoryId?: string;
       autoTagShorts?: boolean;
+      uploadSubtitles?: boolean;
       customTitle?: string;
       customDescription?: string;
       customHashtags?: string;

@@ -10,6 +10,7 @@ export interface MetaPageInfo {
   avatarUrl?: string;
   instagramAccountId?: string;
   instagramUsername?: string;
+  resolvedPageToken?: string;
 }
 
 export interface PublishReelResult {
@@ -23,8 +24,45 @@ export class MetaGraphProvider {
   private baseUrl = 'https://graph.facebook.com';
 
   /**
-   * Validates a Facebook Page Access Token and retrieves Page details
-   * including any linked Instagram Business or Creator account.
+   * Resolves the Page-scoped Access Token even if a User Access Token was supplied.
+   */
+  async resolvePageAccessToken(pageId: string, token: string): Promise<string> {
+    try {
+      const pageRes = await axios.get(`${this.baseUrl}/${this.apiVersion}/${pageId}`, {
+        params: {
+          fields: 'access_token',
+          access_token: token,
+        },
+        timeout: 12000,
+      });
+      if (pageRes.data?.access_token) {
+        logger.info(`[MetaProvider] Resolved Page-specific access_token directly for Page ${pageId}.`);
+        return String(pageRes.data.access_token).trim();
+      }
+    } catch {}
+
+    try {
+      const accRes = await axios.get(`${this.baseUrl}/${this.apiVersion}/me/accounts`, {
+        params: {
+          fields: 'id,access_token',
+          limit: 50,
+          access_token: token,
+        },
+        timeout: 12000,
+      });
+      const match = (accRes.data?.data || []).find((p: any) => String(p.id) === String(pageId));
+      if (match?.access_token) {
+        logger.info(`[MetaProvider] Resolved Page Access Token via /me/accounts for Page ${pageId}.`);
+        return String(match.access_token).trim();
+      }
+    } catch {}
+
+    return token;
+  }
+
+  /**
+   * Validates a Facebook Page Access Token (or User Token) and retrieves Page details
+   * including any linked Instagram Business or Creator account and resolved Page token.
    */
   async validateAndGetPageDetails(pageId: string, pageAccessToken: string): Promise<MetaPageInfo> {
     try {
@@ -32,17 +70,22 @@ export class MetaGraphProvider {
       const url = `${this.baseUrl}/${this.apiVersion}/${pageId}`;
       const res = await axios.get(url, {
         params: {
-          fields: 'id,name,picture{url},instagram_business_account{id,username,profile_picture_url}',
+          fields: 'id,name,access_token,picture{url},instagram_business_account{id,username,profile_picture_url}',
           access_token: pageAccessToken,
         },
         timeout: 15000,
       });
 
       const data = res.data;
+      const resolvedToken = data.access_token
+        ? String(data.access_token).trim()
+        : await this.resolvePageAccessToken(data.id || pageId, pageAccessToken);
+
       const pageInfo: MetaPageInfo = {
         pageId: data.id,
         pageName: data.name,
         avatarUrl: data.picture?.data?.url,
+        resolvedPageToken: resolvedToken,
       };
 
       if (data.instagram_business_account) {
@@ -76,11 +119,17 @@ export class MetaGraphProvider {
     const { instagramAccountId, pageAccessToken, videoUrl, localFilePath, caption, shareToFeed = true } = params;
     logger.info(`[MetaProvider] Initiating Instagram Reel publishing on account ${instagramAccountId}...`);
 
+    const hasPublicHttpsUrl = Boolean(
+      videoUrl && /^https:\/\/(?!(?:localhost|127\.0\.0\.1)(?:[:/]|$))/i.test(videoUrl.trim())
+    );
+
     try {
       const createContainerUrl = `${this.baseUrl}/${this.apiVersion}/${instagramAccountId}/media`;
       let containerId: string | undefined;
 
-      if (localFilePath && fs.existsSync(localFilePath)) {
+      // Prefer async video_url ingestion when a real public HTTPS URL (e.g. tunnel/CDN) is configured,
+      // because Meta's synchronous ig-api-upload (rupload) times out (~35-39s) on longer Reels (>~60s).
+      if (!hasPublicHttpsUrl && localFilePath && fs.existsSync(localFilePath)) {
         logger.info(`[MetaProvider] Initializing Instagram resumable binary upload (${path.basename(localFilePath)})...`);
         const initRes = await axios.post(createContainerUrl, null, {
           params: {
@@ -205,9 +254,21 @@ export class MetaGraphProvider {
         permalink,
       };
     } catch (err: any) {
-      const errorMsg = err.response?.data?.error?.message || err.message;
-      logger.error(`[MetaProvider] Instagram Reel publish failed: ${errorMsg}`);
-      throw new Error(`Instagram Reels API Error: ${errorMsg}`);
+      const debugInfo = err.response?.data?.debug_info;
+      const apiErr = err.response?.data?.error;
+      const rawMsg =
+        apiErr?.error_user_msg ||
+        apiErr?.message ||
+        debugInfo?.message ||
+        err.message;
+      const isProcessingTimeout =
+        debugInfo?.type === 'ProcessingFailedError' ||
+        String(rawMsg).toLowerCase().includes('request processing failed');
+      const hint = isProcessingTimeout
+        ? ' (Meta ig-api-upload timed out processing this video from localhost — keep Instagram API Reels under ~60s, upload via Meta Business Suite, or set an HTTPS PUBLIC_BASE_URL tunnel.)'
+        : '';
+      logger.error(`[MetaProvider] Instagram Reel publish failed: ${rawMsg}`, err.response?.data || '');
+      throw new Error(`Instagram Reels API Error: ${rawMsg}${hint}`);
     }
   }
 
@@ -224,6 +285,7 @@ export class MetaGraphProvider {
     title?: string;
   }): Promise<PublishReelResult> {
     const { pageId, pageAccessToken, videoUrl, localFilePath, description, title } = params;
+    const effectiveToken = await this.resolvePageAccessToken(pageId, pageAccessToken);
     logger.info(`[MetaProvider] Initiating Facebook Reel publishing on Page ${pageId}...`);
 
     try {
@@ -235,7 +297,7 @@ export class MetaGraphProvider {
         {
           params: {
             upload_phase: 'start',
-            access_token: pageAccessToken,
+            access_token: effectiveToken,
           },
           timeout: 20000,
         }
@@ -255,7 +317,7 @@ export class MetaGraphProvider {
         // 2a. Upload binary via rupload endpoint
         await axios.post(uploadUrl, fileBuffer, {
           headers: {
-            Authorization: `OAuth ${pageAccessToken}`,
+            Authorization: `OAuth ${effectiveToken}`,
             offset: '0',
             file_size: String(fileBuffer.length),
             'Content-Type': 'application/octet-stream',
@@ -273,7 +335,7 @@ export class MetaGraphProvider {
             video_state: 'PUBLISHED',
             description,
             ...(title ? { title: title.substring(0, 255) } : {}),
-            access_token: pageAccessToken,
+            access_token: effectiveToken,
           },
           timeout: 30000,
         });
@@ -303,7 +365,7 @@ export class MetaGraphProvider {
             file_url: videoUrl,
             description: description,
             title: title || description.substring(0, 60),
-            access_token: pageAccessToken,
+            access_token: effectiveToken,
           },
           timeout: 30000,
         }
@@ -321,8 +383,33 @@ export class MetaGraphProvider {
       };
     } catch (err: any) {
       const errorMsg = err.response?.data?.error?.message || err.message;
+      const isPermErr = String(errorMsg).includes('200') || String(errorMsg).toLowerCase().includes('permission');
+
+      // Fallback: Meta unified Page Videos as Reels — try /videos binary upload if /video_reels returned #200
+      if (isPermErr && localFilePath && fs.existsSync(localFilePath)) {
+        logger.warn(`[MetaProvider] /video_reels failed (${errorMsg}); attempting fallback to /${pageId}/videos upload...`);
+        try {
+          const vidRes = await this.publishFacebookVideo({
+            pageId,
+            pageAccessToken: effectiveToken,
+            localFilePath,
+            title: title || description.substring(0, 80) || 'Reel',
+            description,
+          });
+          return {
+            mediaId: vidRes.mediaId,
+            platform: 'FACEBOOK_REELS',
+            permalink: vidRes.permalink,
+          };
+        } catch (fallbackErr: any) {
+          logger.error(`[MetaProvider] Fallback /videos upload also failed: ${fallbackErr.message}`);
+        }
+      }
+
       logger.error(`[MetaProvider] Facebook Reel publish failed: ${errorMsg}`);
-      throw new Error(`Facebook Reels API Error: ${errorMsg}`);
+      throw new Error(
+        `Facebook Reels API Error: ${errorMsg}${isPermErr ? ' — Ensure you connected using the Page Access Token from me/accounts with pages_manage_posts & pages_read_engagement permissions.' : ''}`
+      );
     }
   }
 
@@ -343,6 +430,7 @@ export class MetaGraphProvider {
       throw new Error(`Video file not found on disk: ${localFilePath}`);
     }
 
+    const effectiveToken = await this.resolvePageAccessToken(pageId, pageAccessToken);
     logger.info(`[MetaProvider] Uploading Facebook Page Video directly to Page ${pageId}...`);
 
     try {
@@ -351,7 +439,7 @@ export class MetaGraphProvider {
       form.append('source', new Blob([videoBuf], { type: 'video/mp4' }), path.basename(localFilePath));
       form.append('title', title.substring(0, 255));
       form.append('description', description);
-      form.append('access_token', pageAccessToken);
+      form.append('access_token', effectiveToken);
 
       if (thumbnailLocalPath && fs.existsSync(thumbnailLocalPath)) {
         const ext = path.extname(thumbnailLocalPath).toLowerCase();
