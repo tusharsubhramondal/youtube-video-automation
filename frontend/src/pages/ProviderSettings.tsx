@@ -68,6 +68,8 @@ export const ProviderSettings: React.FC = () => {
   const [cloudflareToken, setCloudflareToken] = useState('');
   const [cloudflareAccountId, setCloudflareAccountId] = useState('');
   const [cloudflareModel, setCloudflareModel] = useState('@cf/black-forest-labs/flux-1-schnell');
+  const [cloudflareBackupKeys, setCloudflareBackupKeys] = useState<Array<{ accountId: string; apiToken: string }>>([]);
+  const [visibleBackupTokens, setVisibleBackupTokens] = useState<Record<number, boolean>>({});
   const [isSavingCloudflare, setIsSavingCloudflare] = useState(false);
 
   // Agent Model Routing State
@@ -130,9 +132,30 @@ export const ProviderSettings: React.FC = () => {
       // Cloudflare
       const cfProv = data.providers?.find((p: any) => p.providerKey === 'cloudflare');
       if (cfProv) {
-        setCloudflareToken(cfProv.apiKey || '');
-        setCloudflareAccountId(cfProv.baseUrl || '');
+        const primaryTok = (cfProv.apiKey || '').trim();
+        const primaryAcc = (cfProv.baseUrl || '').trim();
+        setCloudflareToken(primaryTok);
+        setCloudflareAccountId(primaryAcc);
         setCloudflareModel(cfProv.modelName || '@cf/black-forest-labs/flux-1-schnell');
+
+        let loadedBackups: Array<{ accountId: string; apiToken: string }> = [];
+        if (cfProv.configJson) {
+          try {
+            const parsed = JSON.parse(cfProv.configJson);
+            if (Array.isArray(parsed?.accounts)) {
+              loadedBackups = parsed.accounts
+                .map((acc: any) => ({
+                  accountId: String(acc?.accountId || '').trim(),
+                  apiToken: String(acc?.apiToken || acc?.apiKey || '').trim(),
+                }))
+                .filter(
+                  (acc: { accountId: string; apiToken: string }) =>
+                    acc.apiToken && !(acc.apiToken === primaryTok && (acc.accountId || primaryAcc) === primaryAcc)
+                );
+            }
+          } catch {}
+        }
+        setCloudflareBackupKeys(loadedBackups);
       }
 
       // Agent Routing
@@ -218,16 +241,41 @@ export const ProviderSettings: React.FC = () => {
   const handleSaveCloudflare = async () => {
     setIsSavingCloudflare(true);
     try {
+      const primaryAcc = cloudflareAccountId.trim();
+      const primaryTok = cloudflareToken.trim();
+      const normalizedBackups = cloudflareBackupKeys
+        .map((k, idx) => ({
+          label: `Key #${idx + 2} (Fallback)`,
+          accountId: (k.accountId.trim() || primaryAcc),
+          apiToken: k.apiToken.trim(),
+        }))
+        .filter((k) => k.accountId && k.apiToken);
+
+      const allAccounts = [
+        ...(primaryAcc && primaryTok
+          ? [{ label: 'Key #1 (Primary)', accountId: primaryAcc, apiToken: primaryTok }]
+          : []),
+        ...normalizedBackups,
+      ];
+
       await settingsService.saveProvider({
         providerKey: 'cloudflare',
         name: 'Cloudflare Workers AI',
         type: 'IMAGE',
-        apiKey: cloudflareToken,
-        baseUrl: cloudflareAccountId,
+        apiKey: primaryTok,
+        baseUrl: primaryAcc,
         modelName: cloudflareModel,
+        configJson: JSON.stringify({
+          accountId: primaryAcc,
+          accounts: allAccounts,
+        }),
         isEnabled: true,
       });
-      alert('Cloudflare Workers AI settings saved successfully!');
+      alert(
+        allAccounts.length > 1
+          ? `Cloudflare Workers AI settings saved with ${allAccounts.length} keys (auto-failover enabled)!`
+          : 'Cloudflare Workers AI settings saved successfully!'
+      );
       await loadSettings();
     } catch (err: any) {
       alert(`Failed to save Cloudflare: ${err.message}`);
@@ -347,7 +395,12 @@ export const ProviderSettings: React.FC = () => {
   const hasGemini = Boolean(settings?.env?.hasGeminiKey || geminiKey);
   const hasOpenAi = Boolean(settings?.env?.hasOpenAiKey || openAiKey);
   const hasPollinationsPollen = Boolean(pollinationsKey);
-  const hasCloudflare = Boolean(settings?.env?.hasCloudflareKey || (cloudflareToken && cloudflareAccountId));
+  const validCfBackupCount = cloudflareBackupKeys.filter(
+    (k) => k.apiToken.trim() && (k.accountId.trim() || cloudflareAccountId.trim())
+  ).length;
+  const totalCfKeys =
+    (cloudflareToken.trim() && cloudflareAccountId.trim() ? 1 : 0) + validCfBackupCount;
+  const hasCloudflare = Boolean(settings?.env?.hasCloudflareKey || totalCfKeys > 0);
 
   const filteredVoices = voices.filter((v) => {
     if (voiceGenderFilter === 'ALL') return true;
@@ -932,44 +985,148 @@ export const ProviderSettings: React.FC = () => {
 
                   <Badge variant={hasCloudflare ? 'success' : 'warning'}>
                     <span className={`w-1.5 h-1.5 rounded-full ${hasCloudflare ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-                    {hasCloudflare ? 'Active Credentials' : 'Not Configured'}
+                    {hasCloudflare
+                      ? totalCfKeys > 1
+                        ? `Active • ${totalCfKeys} Keys`
+                        : 'Active Credentials'
+                      : 'Not Configured'}
                   </Badge>
                 </div>
 
                 <div className="space-y-3 text-xs">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-slate-300 block font-medium mb-1">Account ID</label>
-                      <input
-                        type="text"
-                        value={cloudflareAccountId}
-                        onChange={(e) => setCloudflareAccountId(e.target.value)}
-                        placeholder="e.g. f441456bff..."
-                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:ring-1 focus:ring-orange-500 font-mono"
-                      />
+                  <div className="space-y-2 p-2.5 rounded-lg bg-slate-950/60 border border-slate-800/80">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-orange-300">Key #1 (Primary)</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCloudflareBackupKeys((prev) => [
+                            ...prev,
+                            { accountId: '', apiToken: '' },
+                          ])
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-orange-400 hover:text-orange-300 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add Backup Key
+                      </button>
                     </div>
-
-                    <div>
-                      <label className="text-slate-300 block font-medium mb-1">API Token (Workers AI)</label>
-                      <div className="relative">
-                        <Key className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-slate-300 block font-medium mb-1">Account ID</label>
                         <input
-                          type={showCfToken ? 'text' : 'password'}
-                          value={cloudflareToken}
-                          onChange={(e) => setCloudflareToken(e.target.value)}
-                          placeholder="cfut_..."
-                          className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-10 py-2 text-xs text-white focus:ring-1 focus:ring-orange-500 font-mono"
+                          type="text"
+                          value={cloudflareAccountId}
+                          onChange={(e) => setCloudflareAccountId(e.target.value)}
+                          placeholder="e.g. f441456bff..."
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:ring-1 focus:ring-orange-500 font-mono"
                         />
-                        <button
-                          type="button"
-                          onClick={() => setShowCfToken(!showCfToken)}
-                          className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-300 transition-colors"
-                        >
-                          {showCfToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
+                      </div>
+
+                      <div>
+                        <label className="text-slate-300 block font-medium mb-1">API Token (Workers AI)</label>
+                        <div className="relative">
+                          <Key className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                          <input
+                            type={showCfToken ? 'text' : 'password'}
+                            value={cloudflareToken}
+                            onChange={(e) => setCloudflareToken(e.target.value)}
+                            placeholder="cfut_..."
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-10 py-2 text-xs text-white focus:ring-1 focus:ring-orange-500 font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowCfToken(!showCfToken)}
+                            className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-300 transition-colors"
+                          >
+                            {showCfToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
+
+                  {cloudflareBackupKeys.map((backup, idx) => (
+                    <div
+                      key={idx}
+                      className="space-y-2 p-2.5 rounded-lg bg-slate-950/60 border border-slate-800/80"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-300">
+                          Key #{idx + 2} (Auto-Fallback)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCloudflareBackupKeys((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-slate-500 hover:text-rose-400 transition-colors"
+                          title="Remove backup key"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-slate-400 block font-medium mb-1">
+                            Account ID <span className="text-[10px] text-slate-500">(optional if same)</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={backup.accountId}
+                            onChange={(e) =>
+                              setCloudflareBackupKeys((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, accountId: e.target.value } : item
+                                )
+                              )
+                            }
+                            placeholder="Same as Key #1 or another Account ID"
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:ring-1 focus:ring-orange-500 font-mono"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-slate-400 block font-medium mb-1">API Token (Workers AI)</label>
+                          <div className="relative">
+                            <Key className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                            <input
+                              type={visibleBackupTokens[idx] ? 'text' : 'password'}
+                              value={backup.apiToken}
+                              onChange={(e) =>
+                                setCloudflareBackupKeys((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, apiToken: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="cfut_..."
+                              className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-10 py-2 text-xs text-white focus:ring-1 focus:ring-orange-500 font-mono"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setVisibleBackupTokens((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                              }
+                              className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-300 transition-colors"
+                            >
+                              {visibleBackupTokens[idx] ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+
+                  {cloudflareBackupKeys.length > 0 && (
+                    <p className="text-[11px] text-slate-400">
+                      Auto-failover active: if Key #1 hits its daily limit or rate limit, Key #2, #3... will be used automatically.
+                    </p>
+                  )}
 
                   <div>
                     <label className="text-slate-300 block font-medium mb-1">Default Cloudflare Model</label>

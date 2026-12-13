@@ -147,11 +147,12 @@ function cropAndScaleImage(inputPath: string, outputPath: string, targetWidth: n
 // Check FLUX.1 Schnell readiness
 router.get('/status', async (_req: Request, res: Response, next: NextFunction) => {
   try {
-    const creds = await cloudflareProvider.getCredentials();
+    const pool = await cloudflareProvider.getCredentialPool();
     res.json({
       success: true,
       data: {
-        isConfigured: Boolean(creds?.accountId && creds?.apiToken),
+        isConfigured: pool.length > 0,
+        keyCount: pool.length,
         provider: 'Cloudflare Workers AI',
         model: SCHNELL_MODEL,
         presets: Object.entries(PRESET_RATIOS).map(([ratio, dims]) => ({

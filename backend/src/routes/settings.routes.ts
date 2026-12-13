@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { prisma } from '../services/prisma.service.js';
 import { config } from '../config/index.js';
 import { checkFfmpegAvailable } from '../services/ffmpeg.service.js';
+import { CloudflareImageProvider } from '../providers/image/cloudflare.image.provider.js';
 
 const router = Router();
 
@@ -85,6 +86,10 @@ router.post('/providers', async (req: Request, res: Response, next: NextFunction
         configJson: configJson || null,
       },
     });
+
+    if (providerKey === 'cloudflare') {
+      CloudflareImageProvider.clearCooldowns();
+    }
 
     res.json({ success: true, data: provider });
   } catch (error) {

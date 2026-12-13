@@ -202,6 +202,7 @@ export interface AIProviderConfig {
   apiKey?: string | null;
   baseUrl?: string | null;
   modelName?: string | null;
+  configJson?: string | null;
   isDefault: boolean;
   isEnabled: boolean;
 }
