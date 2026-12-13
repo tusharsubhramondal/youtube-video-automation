@@ -422,6 +422,7 @@ export const publishingAgent = {
           instagramAccountId: metaAccount.instagramAccountId,
           pageAccessToken: metaAccount.pageAccessToken,
           videoUrl: publicVideoUrl,
+          localFilePath: project.finalVideoPath,
           caption: textCaption,
         });
       } else {
@@ -429,6 +430,7 @@ export const publishingAgent = {
           pageId: metaAccount.pageId,
           pageAccessToken: metaAccount.pageAccessToken,
           videoUrl: publicVideoUrl,
+          localFilePath: project.finalVideoPath,
           description: textCaption,
           title: textTitle,
         });

@@ -21,6 +21,7 @@ import { DailyAutomation } from './pages/DailyAutomation';
 import { SocialSettings } from './pages/SocialSettings';
 import { ImageGenerator } from './pages/ImageGenerator';
 import { TranscriptStudio } from './pages/TranscriptStudio';
+import { PublishHub } from './pages/PublishHub';
 
 export const App: React.FC = () => {
   return (
@@ -56,6 +57,7 @@ export const App: React.FC = () => {
             <Route path="automation" element={<DailyAutomation />} />
             <Route path="image-generator" element={<ImageGenerator />} />
             <Route path="transcript-studio" element={<TranscriptStudio />} />
+            <Route path="publish-hub" element={<PublishHub />} />
 
             {/* Integrations & Settings */}
             <Route path="youtube" element={<YouTubeIntegration />} />

@@ -452,5 +452,117 @@ export const transcriptStudioService = {
   },
 };
 
+export interface PublishHubPublication {
+  platform: 'FACEBOOK' | 'INSTAGRAM' | 'YOUTUBE';
+  mode?: string;
+  accountLabel: string;
+  mediaId?: string;
+  url?: string;
+  publishedAt: string;
+}
+
+export interface PublishHubVideoItem {
+  uid: string;
+  source: 'transcript' | 'project';
+  id: string;
+  title: string;
+  aspectRatio: '9:16' | '16:9' | '1:1';
+  durationSeconds: number;
+  videoUrl: string;
+  thumbnailUrl: string | null;
+  channelHint?: string;
+  language?: string;
+  transcriptOrTopic?: string;
+  defaults: {
+    facebook: {
+      title: string;
+      description: string;
+      hashtags: string[];
+    };
+    instagram: {
+      caption: string;
+      hashtags: string[];
+    };
+    youtube: {
+      title: string;
+      description: string;
+      hashtags: string[];
+      tags: string;
+      categoryId: string;
+    };
+  };
+  publications: PublishHubPublication[];
+  createdAt: string;
+}
+
+export interface PublishHubReport {
+  total: number;
+  hasErrors: boolean;
+  items: Array<{
+    uid: string;
+    title: string;
+    facebook?: { ok: boolean; pageName?: string; mediaId?: string; url?: string; error?: string };
+    instagram?: { ok: boolean; username?: string; mediaId?: string; url?: string; error?: string };
+    youtube?: { ok: boolean; channelTitle?: string; videoId?: string; url?: string; error?: string };
+  }>;
+}
+
+export const publishHubService = {
+  getVideos: async (): Promise<PublishHubVideoItem[]> => {
+    const res = await api.get('/publish-hub/videos');
+    return res.data.data;
+  },
+  uploadThumbnail: async (file: File): Promise<{ url: string; filename: string }> => {
+    const formData = new FormData();
+    formData.append('thumbnail', file);
+    const res = await api.post('/publish-hub/upload-thumbnail', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data.data;
+  },
+  generateMeta: async (payload: {
+    source: 'transcript' | 'project';
+    id: string;
+  }): Promise<PublishHubVideoItem['defaults']> => {
+    const res = await api.post('/publish-hub/generate-meta', payload);
+    return res.data.data;
+  },
+  publish: async (payload: {
+    videos: Array<{ source: 'transcript' | 'project'; id: string }>;
+    userApproved: boolean;
+    facebook: {
+      enabled: boolean;
+      metaAccountId?: string;
+      postMode: 'reel' | 'video';
+      customTitle?: string;
+      customDescription?: string;
+      customHashtags?: string;
+      customThumbnailUrl?: string;
+    };
+    instagram: {
+      enabled: boolean;
+      metaAccountId?: string;
+      customCaption?: string;
+      customHashtags?: string;
+      shareToFeed?: boolean;
+    };
+    youtube: {
+      enabled: boolean;
+      youtubeAccountId?: string;
+      privacyStatus: 'PRIVATE' | 'UNLISTED' | 'PUBLIC';
+      categoryId?: string;
+      autoTagShorts?: boolean;
+      customTitle?: string;
+      customDescription?: string;
+      customHashtags?: string;
+      customTags?: string;
+      customThumbnailUrl?: string;
+    };
+  }): Promise<PublishHubReport> => {
+    const res = await api.post('/publish-hub/publish', payload);
+    return res.data.data;
+  },
+};
+
 export default api;
 
