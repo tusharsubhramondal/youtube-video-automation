@@ -888,10 +888,10 @@ export const ImageGenerator: React.FC = () => {
               )}
             </div>
 
-            <div className="w-full min-h-[360px] max-h-[560px] rounded-xl bg-slate-950 border border-slate-800/90 flex items-center justify-center p-4 overflow-hidden relative">
+            <div className="w-full min-h-[240px] max-h-[340px] rounded-xl bg-slate-950 border border-slate-800/90 flex items-center justify-center p-3 overflow-hidden relative">
               {isGenerating || (isBatchRunning && !activeImage) ? (
                 <div className="flex flex-col items-center gap-3 text-center">
-                  <div className="w-10 h-10 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
+                  <div className="w-9 h-9 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
                   <p className="text-sm font-medium text-white">Synthesizing via FLUX.1 Schnell...</p>
                   <p className="text-xs text-slate-400 font-mono">
                     Target: {resolvedOutputSpec.ratio} ({resolvedOutputSpec.width}×{resolvedOutputSpec.height})
@@ -901,7 +901,7 @@ export const ImageGenerator: React.FC = () => {
                 <img
                   src={activeImage.url}
                   alt={activeImage.prompt}
-                  className="max-h-[510px] w-auto h-auto rounded-lg shadow-2xl object-contain border border-slate-800"
+                  className="max-h-[300px] w-auto h-auto rounded-lg shadow-2xl object-contain border border-slate-800"
                 />
               ) : (
                 <div className="text-center space-y-2 max-w-sm">
@@ -975,12 +975,12 @@ export const ImageGenerator: React.FC = () => {
             <span className="text-xs text-slate-400">Saved locally in uploads/image-generator</span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-2.5">
             {history.map((item) => (
               <div
                 key={item.id}
                 onClick={() => setActiveImage(item)}
-                className={`group rounded-xl overflow-hidden border cursor-pointer transition-all bg-slate-950 ${
+                className={`group rounded-lg overflow-hidden border cursor-pointer transition-all bg-slate-950 ${
                   activeImage?.id === item.id
                     ? 'border-brand-500 ring-2 ring-brand-500/30'
                     : 'border-slate-800 hover:border-slate-600'
@@ -992,16 +992,16 @@ export const ImageGenerator: React.FC = () => {
                     alt={item.prompt}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
-                  <span className="absolute top-1.5 right-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950/80 text-white border border-slate-700">
+                  <span className="absolute top-1 right-1 text-[9px] font-mono px-1 py-0.5 rounded bg-slate-950/80 text-white border border-slate-700 leading-none">
                     {item.aspectRatio}
                   </span>
                 </div>
-                <div className="p-2.5 space-y-1">
-                  <p className="text-[11px] text-slate-300 line-clamp-2 leading-snug">
+                <div className="p-1.5 space-y-0.5">
+                  <p className="text-[10px] text-slate-300 truncate leading-tight" title={item.rawPrompt || item.prompt}>
                     {item.rawPrompt || item.prompt}
                   </p>
-                  <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                    <span>
+                  <div className="flex items-center justify-between text-[9px] text-slate-500 font-mono">
+                    <span className="truncate">
                       {item.width}×{item.height}
                     </span>
                     <button
@@ -1010,10 +1010,10 @@ export const ImageGenerator: React.FC = () => {
                         e.stopPropagation();
                         handleDelete(item.id);
                       }}
-                      className="text-slate-500 hover:text-rose-400 transition-colors"
+                      className="text-slate-500 hover:text-rose-400 transition-colors shrink-0 ml-1"
                       title="Delete image"
                     >
-                      <Trash2 className="w-3 h-3" />
+                      <Trash2 className="w-2.5 h-2.5" />
                     </button>
                   </div>
                 </div>

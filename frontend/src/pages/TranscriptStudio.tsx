@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   FileText,
   Film,
@@ -17,6 +18,7 @@ import {
   Copy,
   Check,
   Hash,
+  Scissors,
 } from 'lucide-react';
 import {
   transcriptStudioService,
@@ -28,6 +30,37 @@ import {
 import { Card } from '../components/common/Card';
 import { Button } from '../components/common/Button';
 import { Badge } from '../components/common/Badge';
+
+function formatSecMmSs(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function parseTimeToSec(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  const parts = trimmed.split(':').map((p) => p.trim());
+  if (parts.length === 2 && parts.every((p) => /^\d+(\.\d+)?$/.test(p))) {
+    const mins = Number(parts[0]);
+    const secs = Number(parts[1]);
+    return Number.isFinite(mins) && Number.isFinite(secs) ? mins * 60 + secs : null;
+  }
+  if (parts.length === 3 && parts.every((p) => /^\d+(\.\d+)?$/.test(p))) {
+    const hrs = Number(parts[0]);
+    const mins = Number(parts[1]);
+    const secs = Number(parts[2]);
+    return Number.isFinite(hrs) && Number.isFinite(mins) && Number.isFinite(secs)
+      ? hrs * 3600 + mins * 60 + secs
+      : null;
+  }
+  return null;
+}
 
 const STYLE_OPTIONS = [
   { id: 'lofi_anime', label: 'Warm Lofi Anime 2D', desc: 'Golden sunset + twilight aesthetic' },
@@ -45,6 +78,7 @@ const SAMPLE_BENGALI_TRANSCRIPT = `আমি জানি তোমাকে স
 আমাকে ভালোবাসাটা তোমার জীবনের সুন্দর একটা অধ্যায় ছিল`;
 
 export const TranscriptStudio: React.FC = () => {
+  const location = useLocation();
   const [transcript, setTranscript] = useState('');
   const [aspectRatio, setAspectRatio] = useState<'9:16' | '16:9' | '1:1'>('9:16');
   const [style, setStyle] = useState<string>('lofi_anime');
@@ -74,7 +108,12 @@ export const TranscriptStudio: React.FC = () => {
   const [isRemixing, setIsRemixing] = useState(false);
   const [remixWatermarkText, setRemixWatermarkText] = useState<string>('');
   const [isRemixingWatermark, setIsRemixingWatermark] = useState(false);
-  const [verticalFitMode, setVerticalFitMode] = useState<'blur_fit' | 'crop_fill'>('blur_fit');
+  const [verticalFitMode, setVerticalFitMode] = useState<
+    'blur_fit' | 'crop_fill' | 'blur_landscape' | 'keep'
+  >('blur_fit');
+  const [trimStartText, setTrimStartText] = useState<string>('00:00');
+  const [trimEndText, setTrimEndText] = useState<string>('');
+  const [trimOutroChannel, setTrimOutroChannel] = useState<OutroChannel>('none');
   const [isStartingConvert, setIsStartingConvert] = useState(false);
 
   // On-demand Title, Description (<= 200 words) & Hashtags (<= 8)
@@ -92,6 +131,24 @@ export const TranscriptStudio: React.FC = () => {
 
   useEffect(() => {
     loadHistory();
+    const state = location.state as {
+      prefillTranscript?: string;
+      prefillBgmUrl?: string;
+      prefillBgmName?: string;
+      prefillBgmDuration?: number;
+    } | null;
+    if (state?.prefillTranscript) {
+      setTranscript(state.prefillTranscript);
+      setRespectTimestamps(true);
+    }
+    if (state?.prefillBgmUrl) {
+      setAudioMode('bgm');
+      setBgmUrl(state.prefillBgmUrl);
+      setBgmName(state.prefillBgmName || 'Cut Audio');
+      setBgmDuration(state.prefillBgmDuration || null);
+      setBgmVolume(1);
+      setFitToAudio(true);
+    }
     return () => {
       if (pollRef.current) window.clearInterval(pollRef.current);
     };
@@ -100,6 +157,17 @@ export const TranscriptStudio: React.FC = () => {
   useEffect(() => {
     setSocialMeta(activeVideo?.socialMetadata || null);
     setRemixWatermarkText(activeVideo?.watermark || watermark || '');
+    if (activeVideo) {
+      const mainDur = activeVideo.scenes?.length
+        ? activeVideo.scenes.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0)
+        : activeVideo.totalDuration || 0;
+      setTrimStartText('00:00');
+      setTrimEndText(formatSecMmSs(mainDur || activeVideo.totalDuration || 0));
+      setTrimOutroChannel(
+        activeVideo.outroChannel || (activeVideo.includeOutro ? 'fisfisbangla' : 'none')
+      );
+      setVerticalFitMode(activeVideo.aspectRatio === '9:16' ? 'blur_landscape' : 'blur_fit');
+    }
   }, [activeVideo?.id, activeVideo?.socialMetadata, activeVideo?.watermark]);
 
   const loadHistory = async () => {
@@ -191,15 +259,36 @@ export const TranscriptStudio: React.FC = () => {
 
   const handleConvertVertical = async () => {
     if (!activeVideo) return;
+    const mainDur = activeVideo.scenes?.length
+      ? activeVideo.scenes.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0)
+      : activeVideo.totalDuration || 0;
+    const parsedStart = trimStartText.trim() ? parseTimeToSec(trimStartText) : 0;
+    const parsedEnd = trimEndText.trim() ? parseTimeToSec(trimEndText) : mainDur;
+
+    if (parsedStart === null || parsedEnd === null) {
+      setErrorMsg('Invalid trim time format. Use MM:SS (e.g. 00:00 and 01:45).');
+      return;
+    }
+    const clampedStart = Math.max(0, parsedStart);
+    const clampedEnd = Math.min(mainDur || activeVideo.totalDuration || parsedEnd, parsedEnd);
+    if (clampedEnd - clampedStart < 2) {
+      setErrorMsg('Trim range must be at least 2 seconds long.');
+      return;
+    }
+    const isTrimmed =
+      clampedStart > 0.25 || clampedEnd < Math.max(0, mainDur - 0.25);
+
     setIsStartingConvert(true);
     setErrorMsg(null);
     try {
       const job = await transcriptStudioService.convertToVertical(activeVideo.id, {
         fitMode: verticalFitMode,
+        ...(isTrimmed ? { startTime: clampedStart, endTime: clampedEnd } : {}),
+        outroChannel: trimOutroChannel,
       });
       startPollingJob(job);
     } catch (err: any) {
-      setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to convert video to 9:16');
+      setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to trim/convert video');
     } finally {
       setIsStartingConvert(false);
     }
@@ -751,68 +840,239 @@ export const TranscriptStudio: React.FC = () => {
                   </a>
                 </div>
 
-                {/* One-click Convert 16:9 / 1:1 -> 9:16 Reel without regenerating AI images */}
-                {activeVideo.aspectRatio !== '9:16' && (
-                  <div className="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-indigo-200">
-                        <Smartphone className="w-4 h-4 text-indigo-400" />
-                        <span>Convert {activeVideo.aspectRatio} → 9:16 Reels / Shorts</span>
+                {/* Trim & Create New Reels / Shorts Version without regenerating AI images */}
+                {(() => {
+                  const mainDur = activeVideo.scenes?.length
+                    ? activeVideo.scenes.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0)
+                    : activeVideo.totalDuration || 0;
+                  const sSec = parseTimeToSec(trimStartText) ?? 0;
+                  const eSec = parseTimeToSec(trimEndText) ?? mainDur;
+                  let acc = 0;
+                  let matchingScenes = 0;
+                  activeVideo.scenes?.forEach((sc) => {
+                    const d = Math.max(1, Number(sc.durationSeconds) || 4.5);
+                    const ov = Math.min(acc + d, eSec) - Math.max(acc, sSec);
+                    if (ov >= 0.7) matchingScenes++;
+                    acc += d;
+                  });
+                  const clipLen = Math.max(0, Math.min(mainDur, eSec) - Math.max(0, sSec));
+                  const isTrimmed = sSec > 0.25 || eSec < Math.max(0, mainDur - 0.25);
+
+                  return (
+                    <div className="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-indigo-200">
+                          <Scissors className="w-4 h-4 text-indigo-400" />
+                          <span>Trim &amp; Create Reels / Shorts Video</span>
+                        </div>
+                        <span className="text-[10px] text-indigo-300/80">
+                          Reuses AI scenes • Saves as new video
+                        </span>
                       </div>
-                      <span className="text-[10px] text-indigo-300/80">
-                        Reuses existing AI scenes &amp; audio
-                      </span>
-                    </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setVerticalFitMode('blur_fit')}
-                        className={`px-2.5 py-2 rounded-lg border text-left transition-all ${
-                          verticalFitMode === 'blur_fit'
-                            ? 'border-indigo-400 bg-indigo-500/20 text-white'
-                            : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        <div className="text-[11px] font-semibold">Blurred Frame (Full Art)</div>
-                        <div className="text-[10px] text-slate-400">No characters cut off</div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setVerticalFitMode('crop_fill')}
-                        className={`px-2.5 py-2 rounded-lg border text-left transition-all ${
-                          verticalFitMode === 'crop_fill'
-                            ? 'border-indigo-400 bg-indigo-500/20 text-white'
-                            : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        <div className="text-[11px] font-semibold">Full-Screen Crop</div>
-                        <div className="text-[10px] text-slate-400">Edge-to-edge 9:16 fill</div>
-                      </button>
-                    </div>
-
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="primary"
-                      onClick={handleConvertVertical}
-                      disabled={isStartingConvert || Boolean(activeJob && activeJob.status !== 'completed' && activeJob.status !== 'failed')}
-                      className="w-full"
-                    >
-                      {isStartingConvert ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
-                          Starting 9:16 Conversion...
-                        </>
+                      {activeVideo.aspectRatio === '9:16' ? (
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setVerticalFitMode('blur_landscape')}
+                            className={`px-2.5 py-2 rounded-lg border text-left transition-all ${
+                              verticalFitMode === 'blur_landscape'
+                                ? 'border-indigo-400 bg-indigo-500/20 text-white'
+                                : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold">16:9 Blur Frame (YouTube)</div>
+                            <div className="text-[10px] text-slate-400">Blurred sides, full art</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVerticalFitMode('keep')}
+                            className={`px-2.5 py-2 rounded-lg border text-left transition-all ${
+                              verticalFitMode === 'keep'
+                                ? 'border-indigo-400 bg-indigo-500/20 text-white'
+                                : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold">Keep 9:16</div>
+                            <div className="text-[10px] text-slate-400">Trim / keep vertical</div>
+                          </button>
+                        </div>
                       ) : (
-                        <>
-                          <Smartphone className="w-3.5 h-3.5 mr-1.5" />
-                          Create 9:16 Version
-                        </>
+                        <div className="grid grid-cols-3 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setVerticalFitMode('blur_fit')}
+                            className={`px-2 py-2 rounded-lg border text-left transition-all ${
+                              verticalFitMode === 'blur_fit'
+                                ? 'border-indigo-400 bg-indigo-500/20 text-white'
+                                : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold">9:16 Blur Frame</div>
+                            <div className="text-[10px] text-slate-400">No chars cut off</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVerticalFitMode('crop_fill')}
+                            className={`px-2 py-2 rounded-lg border text-left transition-all ${
+                              verticalFitMode === 'crop_fill'
+                                ? 'border-indigo-400 bg-indigo-500/20 text-white'
+                                : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold">9:16 Full Crop</div>
+                            <div className="text-[10px] text-slate-400">Edge-to-edge fill</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVerticalFitMode('keep')}
+                            className={`px-2 py-2 rounded-lg border text-left transition-all ${
+                              verticalFitMode === 'keep'
+                                ? 'border-indigo-400 bg-indigo-500/20 text-white'
+                                : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold">Keep {activeVideo.aspectRatio}</div>
+                            <div className="text-[10px] text-slate-400">Trim same ratio</div>
+                          </button>
+                        </div>
                       )}
-                    </Button>
-                  </div>
-                )}
+
+                      {/* Trim Range Inputs + Presets */}
+                      <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11px] font-medium text-slate-300">
+                            Cut Range (MM:SS)
+                          </span>
+                          <span className="text-[10px] text-indigo-300">
+                            {isTrimmed ? 'Trimmed: ' : 'Full: '}
+                            {formatSecMmSs(clipLen)} ({matchingScenes} scenes)
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10px] text-slate-400 mb-1">Start</label>
+                            <input
+                              type="text"
+                              value={trimStartText}
+                              onChange={(e) => setTrimStartText(e.target.value)}
+                              placeholder="00:00"
+                              className="w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-white focus:ring-2 focus:ring-indigo-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-400 mb-1">End</label>
+                            <input
+                              type="text"
+                              value={trimEndText}
+                              onChange={(e) => setTrimEndText(e.target.value)}
+                              placeholder={formatSecMmSs(mainDur)}
+                              className="w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-white focus:ring-2 focus:ring-indigo-500"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTrimStartText('00:00');
+                              setTrimEndText(formatSecMmSs(mainDur));
+                            }}
+                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200"
+                          >
+                            Full ({formatSecMmSs(mainDur)})
+                          </button>
+                          {mainDur > 110 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTrimStartText('00:00');
+                                setTrimEndText('01:45');
+                              }}
+                              className="px-2 py-0.5 rounded bg-indigo-900/60 hover:bg-indigo-800/70 text-[10px] text-indigo-200 border border-indigo-500/30"
+                            >
+                              First 01:45 (FB / YT Hook)
+                            </button>
+                          )}
+                          {mainDur > 65 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTrimStartText('00:00');
+                                setTrimEndText('01:00');
+                              }}
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200"
+                            >
+                              First 01:00 (YT Shorts)
+                            </button>
+                          )}
+                          {mainDur > 40 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTrimStartText('00:00');
+                                setTrimEndText('00:35');
+                              }}
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200"
+                            >
+                              First 00:35 (IG Reels)
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Optional Outro Selector for the new Reel */}
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] text-slate-300 shrink-0">
+                          Outro Card at End
+                        </label>
+                        <select
+                          value={trimOutroChannel}
+                          onChange={(e) => setTrimOutroChannel(e.target.value as OutroChannel)}
+                          className="bg-slate-900 border border-slate-700 rounded-md px-2.5 py-1 text-[11px] text-white focus:ring-2 focus:ring-indigo-500"
+                        >
+                          <option value="none">None (Clean cut)</option>
+                          <option value="fisfisbangla">ফিসফিস (@fisfisbangla)</option>
+                          <option value="rongintoon">রঙিনটুন (@rongintoon)</option>
+                        </select>
+                      </div>
+
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="primary"
+                        onClick={handleConvertVertical}
+                        disabled={
+                          isStartingConvert ||
+                          Boolean(
+                            activeJob &&
+                              activeJob.status !== 'completed' &&
+                              activeJob.status !== 'failed'
+                          )
+                        }
+                        className="w-full"
+                      >
+                        {isStartingConvert ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                            Creating New Reels Video...
+                          </>
+                        ) : (
+                          <>
+                            <Smartphone className="w-3.5 h-3.5 mr-1.5" />
+                            {isTrimmed
+                              ? `Create New ${verticalFitMode === 'blur_landscape' ? '16:9' : verticalFitMode === 'keep' ? activeVideo.aspectRatio : '9:16'} Trimmed Video`
+                              : verticalFitMode === 'blur_landscape'
+                                ? 'Create 16:9 YouTube Version'
+                                : verticalFitMode === 'keep'
+                                  ? `Duplicate ${activeVideo.aspectRatio} Video`
+                                  : 'Create 9:16 Version'}
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  );
+                })()}
 
                 {/* Add / Mix Background Music without regenerating visuals */}
                 <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3">

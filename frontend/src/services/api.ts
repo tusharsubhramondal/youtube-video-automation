@@ -441,7 +441,12 @@ export const transcriptStudioService = {
   },
   convertToVertical: async (
     id: string,
-    payload?: { fitMode?: 'blur_fit' | 'crop_fill' }
+    payload?: {
+      fitMode?: 'blur_fit' | 'crop_fill' | 'blur_landscape' | 'keep';
+      startTime?: number;
+      endTime?: number;
+      outroChannel?: OutroChannel;
+    }
   ): Promise<TranscriptJobState> => {
     const res = await api.post(`/transcript-studio/${id}/convert-vertical`, payload || {});
     return res.data.data;
@@ -463,6 +468,75 @@ export const transcriptStudioService = {
   },
   deleteVideo: async (id: string) => {
     const res = await api.delete(`/transcript-studio/${id}`);
+    return res.data;
+  },
+};
+
+export interface SilencePausePoint {
+  startSec: number;
+  endSec: number;
+  midSec: number;
+  durationSec: number;
+  label: string;
+}
+
+export interface AudioSegmentSpec {
+  startSec: number;
+  endSec: number;
+}
+
+export interface AudioStudioItem {
+  id: string;
+  title: string;
+  kind: 'source' | 'cut';
+  sourceId?: string;
+  format: string;
+  filename: string;
+  url: string;
+  durationSeconds: number;
+  fileSizeBytes: number;
+  segments?: AudioSegmentSpec[];
+  detectedPauses?: SilencePausePoint[];
+  transcript?: string;
+  createdAt: string;
+}
+
+export const audioStudioService = {
+  getHistory: async (): Promise<AudioStudioItem[]> => {
+    const res = await api.get('/audio-studio/history');
+    return res.data.data;
+  },
+  upload: async (file: File): Promise<AudioStudioItem> => {
+    const formData = new FormData();
+    formData.append('audio', file);
+    const res = await api.post('/audio-studio/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data.data;
+  },
+  cut: async (payload: {
+    sourceId: string;
+    segments: AudioSegmentSpec[];
+    outputFormat?: 'wav' | 'mp3';
+    title?: string;
+    fadeOut?: boolean;
+  }): Promise<AudioStudioItem> => {
+    const res = await api.post('/audio-studio/cut', payload);
+    return res.data.data;
+  },
+  detectPauses: async (id: string): Promise<AudioStudioItem> => {
+    const res = await api.post(`/audio-studio/${id}/detect-pauses`);
+    return res.data.data;
+  },
+  transcribe: async (
+    id: string,
+    payload?: { maxScenes?: number; referenceScript?: string }
+  ): Promise<AudioStudioItem> => {
+    const res = await api.post(`/audio-studio/${id}/transcribe`, payload || {});
+    return res.data.data;
+  },
+  deleteAudio: async (id: string) => {
+    const res = await api.delete(`/audio-studio/${id}`);
     return res.data;
   },
 };

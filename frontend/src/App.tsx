@@ -20,6 +20,7 @@ import { AppSettings } from './pages/AppSettings';
 import { DailyAutomation } from './pages/DailyAutomation';
 import { SocialSettings } from './pages/SocialSettings';
 import { ImageGenerator } from './pages/ImageGenerator';
+import { AudioStudio } from './pages/AudioStudio';
 import { TranscriptStudio } from './pages/TranscriptStudio';
 import { PublishHub } from './pages/PublishHub';
 
@@ -56,6 +57,7 @@ export const App: React.FC = () => {
             {/* Daily Autopilot & Reels Factory */}
             <Route path="automation" element={<DailyAutomation />} />
             <Route path="image-generator" element={<ImageGenerator />} />
+            <Route path="audio-studio" element={<AudioStudio />} />
             <Route path="transcript-studio" element={<TranscriptStudio />} />
             <Route path="publish-hub" element={<PublishHub />} />
 

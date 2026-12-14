@@ -872,6 +872,49 @@ function resolveOutroAsset(filename: string): string | null {
   return null;
 }
 
+export async function appendOutroVoiceToWav(params: {
+  jobDir: string;
+  mainWavPath: string;
+  outroVoicePath: string;
+  outroDuration: number;
+}): Promise<string> {
+  const { jobDir, mainWavPath, outroVoicePath, outroDuration } = params;
+  const outroWav = path.join(jobDir, 'outro_audio.wav');
+  const finalWav = path.join(jobDir, 'final_with_outro.wav');
+
+  // Render Bengali outro audio (exact outroDuration, 0.2s lead-in pause)
+  const outroFadeOut = Math.max(0, outroDuration - 0.35).toFixed(3);
+  await new Promise<void>((resolve, reject) => {
+    ffmpeg(outroVoicePath)
+      .audioFilters(['adelay=200|200', 'apad', `afade=t=out:st=${outroFadeOut}:d=0.35`])
+      .outputOptions(['-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2', '-t', `${outroDuration.toFixed(3)}`])
+      .output(outroWav)
+      .on('end', () => resolve())
+      .on('error', (err) => reject(err))
+      .run();
+  });
+
+  // Concatenate main + outro audio cleanly
+  const listPath = path.join(jobDir, 'final_audio_concat.txt');
+  fs.writeFileSync(
+    listPath,
+    `file '${mainWavPath.replace(/\\/g, '/')}'\nfile '${outroWav.replace(/\\/g, '/')}'`,
+    'utf-8'
+  );
+  await new Promise<void>((resolve, reject) => {
+    ffmpeg()
+      .input(listPath)
+      .inputOptions(['-f', 'concat', '-safe', '0'])
+      .outputOptions(['-c:a', 'pcm_s16le'])
+      .output(finalWav)
+      .on('end', () => resolve())
+      .on('error', (err) => reject(err))
+      .run();
+  });
+
+  return finalWav;
+}
+
 export async function buildCombinedMainAndOutroAudio(params: {
   jobDir: string;
   mainDuration: number;
@@ -884,8 +927,6 @@ export async function buildCombinedMainAndOutroAudio(params: {
   const { jobDir, mainDuration, outroDuration, outroVoicePath, voiceAudioPath, bgmPath, bgmVolume } =
     params;
   const mainWav = path.join(jobDir, 'main_audio.wav');
-  const outroWav = path.join(jobDir, 'outro_audio.wav');
-  const finalWav = path.join(jobDir, 'final_with_outro.wav');
 
   const safeVol = Math.max(0, Math.min(1, bgmVolume));
   const mainFadeOut = Math.max(0, mainDuration - 0.55).toFixed(3);
@@ -942,37 +983,13 @@ export async function buildCombinedMainAndOutroAudio(params: {
       .run();
   });
 
-  // 2. Render Bengali female outro audio (exact outroDuration, 0.2s lead-in pause)
-  const outroFadeOut = Math.max(0, outroDuration - 0.35).toFixed(3);
-  await new Promise<void>((resolve, reject) => {
-    ffmpeg(outroVoicePath)
-      .audioFilters(['adelay=200|200', 'apad', `afade=t=out:st=${outroFadeOut}:d=0.35`])
-      .outputOptions(['-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2', '-t', `${outroDuration.toFixed(3)}`])
-      .output(outroWav)
-      .on('end', () => resolve())
-      .on('error', (err) => reject(err))
-      .run();
+  // 2. Render & concatenate outro audio cleanly
+  return appendOutroVoiceToWav({
+    jobDir,
+    mainWavPath: mainWav,
+    outroVoicePath,
+    outroDuration,
   });
-
-  // 3. Concatenate main + outro audio cleanly
-  const listPath = path.join(jobDir, 'final_audio_concat.txt');
-  fs.writeFileSync(
-    listPath,
-    `file '${mainWav.replace(/\\/g, '/')}'\nfile '${outroWav.replace(/\\/g, '/')}'`,
-    'utf-8'
-  );
-  await new Promise<void>((resolve, reject) => {
-    ffmpeg()
-      .input(listPath)
-      .inputOptions(['-f', 'concat', '-safe', '0'])
-      .outputOptions(['-c:a', 'pcm_s16le'])
-      .output(finalWav)
-      .on('end', () => resolve())
-      .on('error', (err) => reject(err))
-      .run();
-  });
-
-  return finalWav;
 }
 
 export function stitchTranscriptVideo(params: {
@@ -1017,11 +1034,21 @@ export function stitchTranscriptVideo(params: {
     let cmd = ffmpeg();
     let inputCounter = 0;
 
-    // 1. Scene background image inputs
+    const isOutroScene = (idx: number): boolean =>
+      (typeof watermarkEndTime === 'number' &&
+        watermarkEndTime > 0 &&
+        idx === imagePaths.length - 1) ||
+      path.basename(imagePaths[idx]).startsWith('outro_card');
+
+    // 1. Scene background image inputs (outro uses static loop; scenes use single-frame input for smooth Ken Burns zoom)
     for (let i = 0; i < imagePaths.length; i++) {
-      cmd = cmd
-        .input(imagePaths[i])
-        .inputOptions(['-framerate', `${fps}`, '-loop', '1', '-t', `${durations[i]}`]);
+      if (isOutroScene(i)) {
+        cmd = cmd
+          .input(imagePaths[i])
+          .inputOptions(['-framerate', `${fps}`, '-loop', '1', '-t', `${durations[i]}`]);
+      } else {
+        cmd = cmd.input(imagePaths[i]);
+      }
       inputCounter++;
     }
 
@@ -1074,21 +1101,29 @@ export function stitchTranscriptVideo(params: {
 
     const filters: string[] = [];
     for (let i = 0; i < imagePaths.length; i++) {
-      const clipFadeFilters: string[] = [
-        `scale=${width}:${height}`,
-        `fps=${fps}`,
-        'format=yuv420p',
-        'setsar=1',
-      ];
+      const clipDur = Math.max(0.7, durations[i]);
+      const frameCount = Math.max(1, Math.round(clipDur * fps));
+      const clipFadeFilters: string[] = isOutroScene(i)
+        ? [`scale=${width}:${height}`, `fps=${fps}`, 'format=yuv420p', 'setsar=1']
+        : [
+            `scale=${width}:${height}:force_original_aspect_ratio=increase`,
+            `crop=${width}:${height}`,
+            i % 2 === 0
+              ? `zoompan=z='1+0.04*(on/${frameCount})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`
+              : `zoompan=z='1.04-0.04*(on/${frameCount})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`,
+            'format=yuv420p',
+            'setsar=1',
+          ];
+      const effectiveDur = isOutroScene(i) ? clipDur : frameCount / fps;
       if (transition === 'fade') {
         if (i > 0) {
           clipFadeFilters.push('fade=t=in:st=0:d=0.30');
         }
         const outDur = i === imagePaths.length - 1 ? 0.6 : 0.3;
-        const outStart = Math.max(0, durations[i] - outDur).toFixed(3);
+        const outStart = Math.max(0, effectiveDur - outDur).toFixed(3);
         clipFadeFilters.push(`fade=t=out:st=${outStart}:d=${outDur}`);
       } else if (i === imagePaths.length - 1) {
-        const outStart = Math.max(0, durations[i] - 0.5).toFixed(3);
+        const outStart = Math.max(0, effectiveDur - 0.5).toFixed(3);
         clipFadeFilters.push(`fade=t=out:st=${outStart}:d=0.5`);
       }
       filters.push(`[${i}:v]${clipFadeFilters.join(',')}[v${i}]`);
@@ -1097,8 +1132,11 @@ export function stitchTranscriptVideo(params: {
     let videoStageLabel = 'v0';
     if (imagePaths.length > 1) {
       const inputs = imagePaths.map((_, i) => `[v${i}]`).join('');
-      filters.push(`${inputs}concat=n=${imagePaths.length}:v=1:a=0[vchain]`);
+      filters.push(`${inputs}concat=n=${imagePaths.length}:v=1:a=0,noise=alls=4:allf=t+u[vchain]`);
       videoStageLabel = 'vchain';
+    } else {
+      filters.push('[v0]noise=alls=4:allf=t+u[vgrain]');
+      videoStageLabel = 'vgrain';
     }
 
     // Apply DirectWrite PNG caption overlays if rendered; fallback to ASS on non-Windows
@@ -1174,6 +1212,8 @@ export function stitchTranscriptVideo(params: {
         '192k',
         '-t',
         `${totalDur.toFixed(3)}`,
+        '-map_metadata',
+        '-1',
         '-movflags',
         '+faststart',
       ])
@@ -1530,11 +1570,26 @@ async function processTranscriptJob(
   }
 }
 
+function formatShortMmSs(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+export interface ConvertVerticalOptions {
+  fitMode: 'blur_fit' | 'crop_fill' | 'blur_landscape' | 'keep';
+  startTime?: number;
+  endTime?: number;
+  outroChannel?: OutroChannel;
+}
+
 async function processConvertVerticalJob(
   jobId: string,
   sourceItem: TranscriptVideoItem,
-  fitMode: 'blur_fit' | 'crop_fill'
+  options: ConvertVerticalOptions
 ) {
+  const { fitMode, startTime, endTime, outroChannel: requestedOutroOverride } = options;
   const job = jobs.get(jobId);
   if (!job) return;
 
@@ -1553,27 +1608,86 @@ async function processConvertVerticalJob(
       throw new Error('Source MP4 file not found on disk');
     }
 
-    const ratioCfg = ASPECT_CONFIGS['9:16'];
+    const targetAspectRatio: '16:9' | '9:16' | '1:1' =
+      fitMode === 'keep'
+        ? sourceItem.aspectRatio
+        : fitMode === 'blur_landscape'
+          ? '16:9'
+          : '9:16';
+    const ratioCfg = ASPECT_CONFIGS[targetAspectRatio] || ASPECT_CONFIGS['9:16'];
+
+    const { duration: sourceDur, hasAudio } = await probeMediaInfo(sourceVideoPath);
+
+    // Build source scene timeline intervals so trim accurately slices scenes & captions
+    let cursorAcc = 0;
+    const sceneIntervals = sourceItem.scenes.map((sc) => {
+      const dur = Math.max(1.0, Number(sc.durationSeconds) || 4.5);
+      const sStart = cursorAcc;
+      const sEnd = cursorAcc + dur;
+      cursorAcc = sEnd;
+      return { sc, sStart, sEnd, dur };
+    });
+    const maxMainBound = cursorAcc > 0 ? cursorAcc : sourceDur;
+
+    const hasTrimInputs =
+      (typeof startTime === 'number' && Number.isFinite(startTime)) ||
+      (typeof endTime === 'number' && Number.isFinite(endTime));
+    const trimStart =
+      typeof startTime === 'number' && Number.isFinite(startTime)
+        ? Math.max(0, Math.min(maxMainBound - 1, startTime))
+        : 0;
+    const trimEnd =
+      typeof endTime === 'number' && Number.isFinite(endTime)
+        ? Math.min(maxMainBound, Math.max(trimStart + 2, endTime))
+        : maxMainBound;
+
+    const isTrimmed =
+      hasTrimInputs && (trimStart > 0.25 || trimEnd < maxMainBound - 0.25);
+
+    if (isTrimmed && trimEnd - trimStart < 2.0) {
+      throw new Error('Trim range must be at least 2 seconds long.');
+    }
+
+    const selectedEntries = isTrimmed
+      ? sceneIntervals
+          .map((item) => {
+            const ovStart = Math.max(item.sStart, trimStart);
+            const ovEnd = Math.min(item.sEnd, trimEnd);
+            const clippedDur = Number((ovEnd - ovStart).toFixed(2));
+            return { ...item, clippedDur };
+          })
+          .filter((item) => item.clippedDur >= 0.7)
+      : sceneIntervals.map((item) => ({ ...item, clippedDur: item.dur }));
+
+    if (selectedEntries.length === 0) {
+      throw new Error('No scenes fall within the selected trim range.');
+    }
+
     const convertedScenes: TranscriptSceneItem[] = [];
     const localSceneImages: string[] = [];
 
     job.status = 'planning';
     job.progress = 10;
-    job.totalScenes = sourceItem.scenes.length;
-    job.message = `Reframing ${sourceItem.scenes.length} scenes to 9:16 (${fitMode === 'blur_fit' ? 'Blurred Frame' : 'Full-Screen Crop'})...`;
+    job.totalScenes = selectedEntries.length;
+    job.message = isTrimmed
+      ? `Trimming ${selectedEntries.length} scenes (${formatShortMmSs(trimStart)}–${formatShortMmSs(trimEnd)}) → ${targetAspectRatio}...`
+      : `Reframing ${selectedEntries.length} scenes to ${targetAspectRatio} (${fitMode === 'blur_fit' || fitMode === 'blur_landscape' ? 'Blurred Frame' : fitMode === 'crop_fill' ? 'Full-Screen Crop' : 'Original Ratio'})...`;
 
-    for (let i = 0; i < sourceItem.scenes.length; i++) {
-      const sc = sourceItem.scenes[i];
+    for (let i = 0; i < selectedEntries.length; i++) {
+      const { sc, clippedDur } = selectedEntries[i];
       const byUrl = sc.imageUrl ? resolveAssetLocalPath(sc.imageUrl) : null;
       const byName = path.join(sourceDir, `scene_${sc.sceneNumber}.png`);
       const srcImgPath = byUrl && fs.existsSync(byUrl) ? byUrl : fs.existsSync(byName) ? byName : null;
       if (!srcImgPath) {
-        throw new Error(`Scene image #${sc.sceneNumber} not found for 9:16 conversion`);
+        throw new Error(`Scene image #${sc.sceneNumber} not found for conversion`);
       }
 
-      const outFilename = `scene_${sc.sceneNumber}.png`;
+      const newSceneNum = i + 1;
+      const outFilename = `scene_${newSceneNum}.png`;
       const outImgPath = path.join(jobDir, outFilename);
-      if (fitMode === 'blur_fit') {
+      if (fitMode === 'keep') {
+        fs.copyFileSync(srcImgPath, outImgPath);
+      } else if (fitMode === 'blur_fit' || fitMode === 'blur_landscape') {
         await convertImageToBlurVertical(srcImgPath, outImgPath, ratioCfg.renderW, ratioCfg.renderH);
       } else {
         await resizeAndCropImage(srcImgPath, outImgPath, ratioCfg.renderW, ratioCfg.renderH);
@@ -1582,24 +1696,35 @@ async function processConvertVerticalJob(
       localSceneImages.push(outImgPath);
       convertedScenes.push({
         ...sc,
+        sceneNumber: newSceneNum,
+        durationSeconds: clippedDur,
         imageUrl: `/uploads/transcript-studio/${jobId}/${outFilename}`,
       });
       job.completedScenes = i + 1;
-      job.progress = 10 + Math.round(((i + 1) / Math.max(1, sourceItem.scenes.length)) * 35);
+      job.progress = 10 + Math.round(((i + 1) / Math.max(1, selectedEntries.length)) * 35);
     }
 
     job.scenes = convertedScenes;
     job.status = 'stitching';
     job.progress = 50;
-    job.message = 'Extracting audio & rendering 9:16 captions...';
+    job.message = isTrimmed
+      ? 'Extracting trimmed audio & syncing captions...'
+      : `Extracting audio & rendering ${targetAspectRatio} captions...`;
 
-    const { duration: sourceDur, hasAudio } = await probeMediaInfo(sourceVideoPath);
     let extractedAudioPath: string | null = null;
     if (hasAudio) {
       extractedAudioPath = path.join(jobDir, 'converted_audio.wav');
       await new Promise<void>((resolve, reject) => {
-        ffmpeg(sourceVideoPath)
-          .noVideo()
+        let cmd = ffmpeg(sourceVideoPath).noVideo();
+        if (isTrimmed) {
+          const clipLen = Number((trimEnd - trimStart).toFixed(3));
+          const fadeOutSt = Math.max(0, clipLen - 0.25).toFixed(3);
+          cmd = cmd
+            .setStartTime(trimStart)
+            .setDuration(clipLen)
+            .audioFilters(['afade=t=in:st=0:d=0.12', `afade=t=out:st=${fadeOutSt}:d=0.25`]);
+        }
+        cmd
           .outputOptions(['-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2'])
           .output(extractedAudioPath!)
           .on('end', () => resolve())
@@ -1608,23 +1733,31 @@ async function processConvertVerticalJob(
       });
     }
 
-    let durations = convertedScenes.map((s) => Math.max(1.5, Number(s.durationSeconds) || 4.5));
+    let durations = convertedScenes.map((s) => Math.max(0.7, Number(s.durationSeconds) || 4.5));
     const stitchImages = [...localSceneImages];
     const stitchDurations = [...durations];
-    const mainSceneSum = durations.reduce((a, b) => a + b, 0);
-    const actualAudioDur = extractedAudioPath ? await probeMediaDuration(extractedAudioPath) : sourceDur;
+    let mainSceneSum = durations.reduce((a, b) => a + b, 0);
+    const actualAudioDur = extractedAudioPath
+      ? await probeMediaDuration(extractedAudioPath)
+      : isTrimmed
+        ? trimEnd - trimStart
+        : sourceDur;
 
-    const activeOutroChannel: OutroChannel =
+    const sourceOutroChannel: OutroChannel =
       sourceItem.outroChannel && sourceItem.outroChannel !== 'none'
         ? sourceItem.outroChannel
         : sourceItem.includeOutro
           ? 'fisfisbangla'
           : 'none';
+    const activeOutroChannel: OutroChannel =
+      requestedOutroOverride !== undefined ? requestedOutroOverride : sourceOutroChannel;
 
     let watermarkEndTime: number | undefined;
-    const outroExtraDur = actualAudioDur > 0 && mainSceneSum > 0 ? actualAudioDur - mainSceneSum : 0;
+    const outroExtraDur =
+      !isTrimmed && actualAudioDur > 0 && mainSceneSum > 0 ? actualAudioDur - mainSceneSum : 0;
 
-    if (activeOutroChannel !== 'none' && outroExtraDur > 1.5) {
+    if (!isTrimmed && activeOutroChannel !== 'none' && outroExtraDur > 1.5) {
+      // Source untrimmed video already includes outro voice at end
       const channelCfg = OUTRO_CHANNEL_CONFIGS[activeOutroChannel];
       const outroCover = resolveOutroAsset(channelCfg.coverFile);
       if (outroCover) {
@@ -1641,22 +1774,82 @@ async function processConvertVerticalJob(
         stitchDurations.push(Number(outroExtraDur.toFixed(2)));
         watermarkEndTime = mainSceneSum;
       }
-    } else if (actualAudioDur > 2.0 && mainSceneSum > 0 && Math.abs(actualAudioDur - mainSceneSum) > 0.3) {
-      const scale = actualAudioDur / mainSceneSum;
-      durations = durations.map((d) => Number(Math.max(1.5, d * scale).toFixed(2)));
-      const scaledSum = durations.reduce((a, b) => a + b, 0);
-      const diff = Number((actualAudioDur - scaledSum).toFixed(2));
-      durations[durations.length - 1] = Math.max(1.5, Number((durations[durations.length - 1] + diff).toFixed(2)));
-      convertedScenes.forEach((s, idx) => {
-        s.durationSeconds = durations[idx];
-        stitchDurations[idx] = durations[idx];
-      });
+    } else {
+      // Align main scenes duration accurately to trimmed/extracted main audio
+      if (actualAudioDur > 1.5 && mainSceneSum > 0 && Math.abs(actualAudioDur - mainSceneSum) > 0.15) {
+        const scale = actualAudioDur / mainSceneSum;
+        durations = durations.map((d) => Number(Math.max(0.7, d * scale).toFixed(2)));
+        const scaledSum = durations.reduce((a, b) => a + b, 0);
+        const diff = Number((actualAudioDur - scaledSum).toFixed(2));
+        durations[durations.length - 1] = Math.max(
+          0.7,
+          Number((durations[durations.length - 1] + diff).toFixed(2))
+        );
+        convertedScenes.forEach((s, idx) => {
+          s.durationSeconds = durations[idx];
+          stitchDurations[idx] = durations[idx];
+        });
+        mainSceneSum = durations.reduce((a, b) => a + b, 0);
+      }
+
+      // Append fresh channel outro card + voiceover if selected (e.g. on trimmed Reel or newly requested)
+      const shouldAppendFreshOutro =
+        activeOutroChannel !== 'none' &&
+        (isTrimmed || (requestedOutroOverride !== undefined && requestedOutroOverride !== 'none'));
+
+      if (shouldAppendFreshOutro) {
+        const channelCfg = OUTRO_CHANNEL_CONFIGS[activeOutroChannel];
+        const outroCover = resolveOutroAsset(channelCfg.coverFile);
+        let outroVoice = resolveOutroAsset(channelCfg.voiceFile);
+
+        if (!outroVoice) {
+          try {
+            const generatedOutroMp3 = path.join(jobDir, `${activeOutroChannel}_outro_voice.mp3`);
+            await edgeTtsProvider.generateSpeech({
+              text: channelCfg.fallbackText,
+              voiceStyle: 'bn-IN-TanishaaNeural',
+              language: 'Bengali',
+              outputPath: generatedOutroMp3,
+            });
+            outroVoice = generatedOutroMp3;
+          } catch (ttsErr: any) {
+            logger.warn(`[TranscriptStudio] Fallback outro voice failed in trim/convert: ${ttsErr.message}`);
+          }
+        }
+
+        if (outroCover && outroVoice && fs.existsSync(outroVoice)) {
+          const outroCardPath = path.join(jobDir, 'outro_card.png');
+          await renderOutroCardPng({
+            coverPath: outroCover,
+            outputPath: outroCardPath,
+            width: ratioCfg.renderW,
+            height: ratioCfg.renderH,
+            handleText: sourceItem.watermark || channelCfg.defaultHandle,
+            channel: activeOutroChannel,
+          });
+          const outroVoiceDur = await probeMediaDuration(outroVoice);
+          const outroDur = Math.max(4.5, Number(((outroVoiceDur || 6.0) + 0.5).toFixed(2)));
+          if (extractedAudioPath && fs.existsSync(extractedAudioPath)) {
+            extractedAudioPath = await appendOutroVoiceToWav({
+              jobDir,
+              mainWavPath: extractedAudioPath,
+              outroVoicePath: outroVoice,
+              outroDuration: outroDur,
+            });
+          }
+          stitchImages.push(outroCardPath);
+          stitchDurations.push(outroDur);
+          watermarkEndTime = mainSceneSum;
+        }
+      }
     }
 
     const totalMainDuration = durations.reduce((acc, d) => acc + d, 0);
     const targetCaptionPos: 'center' | 'bottom' =
-      fitMode === 'blur_fit' ? 'bottom' : sourceItem.captionPosition || 'center';
-    const maxChars = 24;
+      fitMode === 'blur_fit' || fitMode === 'blur_landscape'
+        ? 'bottom'
+        : sourceItem.captionPosition || 'center';
+    const maxChars = targetAspectRatio === '16:9' ? 42 : 24;
 
     const timedOverlaySpecs: CaptionOverlaySpec[] = [];
     let cursor = 0;
@@ -1666,7 +1859,7 @@ async function processConvertVerticalJob(
       const subSegments = splitLongCaptionSegments(
         convertedScenes[i].captionText,
         sceneStart,
-        Math.max(sceneStart + 0.8, sceneEnd),
+        Math.max(sceneStart + 0.5, sceneEnd),
         maxChars
       );
       subSegments.forEach((seg, subIdx) => {
@@ -1707,7 +1900,7 @@ async function processConvertVerticalJob(
         totalDuration: totalMainDuration,
         width: ratioCfg.renderW,
         height: ratioCfg.renderH,
-        aspectRatio: '9:16',
+        aspectRatio: targetAspectRatio,
         captionPosition: targetCaptionPos,
         watermark: sourceItem.watermark || '',
       });
@@ -1716,7 +1909,7 @@ async function processConvertVerticalJob(
     }
 
     job.progress = 65;
-    job.message = 'Stitching 9:16 MP4 (no AI regeneration needed)...';
+    job.message = `Stitching ${targetAspectRatio} MP4 (no AI regeneration needed)...`;
 
     const outputFilename = `${jobId}.mp4`;
     const outputPath = path.join(jobDir, outputFilename);
@@ -1739,18 +1932,28 @@ async function processConvertVerticalJob(
       },
     });
 
-    const newTitle = sourceItem.title.includes('(9:16)')
-      ? sourceItem.title
-      : `${sourceItem.title} (9:16)`;
+    const baseTitle = sourceItem.title
+      .replace(/\s*\((9:16|16:9)\)\s*$/i, '')
+      .replace(/\s*\(Short [^)]+\)\s*$/i, '')
+      .trim();
+    const newTitle = isTrimmed
+      ? `${baseTitle} (Short ${formatShortMmSs(trimStart)}–${formatShortMmSs(trimEnd)})`
+      : targetAspectRatio === '9:16' && sourceItem.aspectRatio !== '9:16'
+        ? `${baseTitle} (9:16)`
+        : targetAspectRatio === '16:9' && sourceItem.aspectRatio !== '16:9'
+          ? `${baseTitle} (16:9)`
+          : `${baseTitle} (Copy)`;
 
     const newItem: TranscriptVideoItem = {
       ...sourceItem,
       id: jobId,
       title: newTitle,
-      aspectRatio: '9:16',
+      aspectRatio: targetAspectRatio,
       width: ratioCfg.renderW,
       height: ratioCfg.renderH,
       captionPosition: targetCaptionPos,
+      includeOutro: activeOutroChannel !== 'none',
+      outroChannel: activeOutroChannel,
       totalDuration: renderedDuration,
       videoUrl: `/uploads/transcript-studio/${jobId}/${outputFilename}`,
       thumbnailUrl: convertedScenes[0]?.imageUrl,
@@ -1766,12 +1969,14 @@ async function processConvertVerticalJob(
 
     job.status = 'completed';
     job.progress = 100;
-    job.message = '9:16 Reel version ready!';
+    job.message = isTrimmed
+      ? `Trimmed ${targetAspectRatio} Reels video ready!`
+      : `${targetAspectRatio} Reel version ready!`;
     job.result = newItem;
   } catch (err: any) {
-    logger.error(`[TranscriptStudio] Convert 9:16 job ${jobId} failed:`, err);
+    logger.error(`[TranscriptStudio] Convert/Trim job ${jobId} failed:`, err);
     job.status = 'failed';
-    job.error = err.message || 'Failed to convert video to 9:16';
+    job.error = err.message || 'Failed to trim/convert video';
     job.message = job.error || 'Failed';
   }
 }
@@ -1971,6 +2176,8 @@ router.post('/:id/remix-audio', async (req: Request, res: Response, next: NextFu
             '192k',
             '-t',
             `${videoDur.toFixed(3)}`,
+            '-map_metadata',
+            '-1',
             '-movflags',
             '+faststart',
           ]);
@@ -2008,6 +2215,8 @@ router.post('/:id/remix-audio', async (req: Request, res: Response, next: NextFu
               '192k',
               '-t',
               `${videoDur.toFixed(3)}`,
+              '-map_metadata',
+              '-1',
               '-movflags',
               '+faststart',
             ]);
@@ -2039,6 +2248,8 @@ router.post('/:id/remix-audio', async (req: Request, res: Response, next: NextFu
               '192k',
               '-t',
               `${videoDur.toFixed(3)}`,
+              '-map_metadata',
+              '-1',
               '-movflags',
               '+faststart',
             ]);
@@ -2196,6 +2407,8 @@ router.post('/:id/remix-watermark', async (req: Request, res: Response, next: Ne
             'yuv420p',
             '-c:a',
             'copy',
+            '-map_metadata',
+            '-1',
             '-movflags',
             '+faststart',
           ])
@@ -2238,6 +2451,8 @@ router.post('/:id/remix-watermark', async (req: Request, res: Response, next: Ne
             'yuv420p',
             '-c:a',
             'copy',
+            '-map_metadata',
+            '-1',
             '-movflags',
             '+faststart',
           ])
@@ -2271,7 +2486,29 @@ router.post('/:id/remix-watermark', async (req: Request, res: Response, next: Ne
 router.post('/:id/convert-vertical', (req: Request, res: Response) => {
   const { id } = req.params;
   const rawMode = req.body?.fitMode;
-  const fitMode: 'blur_fit' | 'crop_fill' = rawMode === 'crop_fill' ? 'crop_fill' : 'blur_fit';
+  const fitMode: 'blur_fit' | 'crop_fill' | 'blur_landscape' | 'keep' =
+    rawMode === 'crop_fill'
+      ? 'crop_fill'
+      : rawMode === 'blur_landscape'
+        ? 'blur_landscape'
+        : rawMode === 'keep'
+          ? 'keep'
+          : 'blur_fit';
+
+  const parsedStart =
+    req.body?.startTime !== undefined && req.body?.startTime !== null && req.body?.startTime !== ''
+      ? Number(req.body.startTime)
+      : undefined;
+  const parsedEnd =
+    req.body?.endTime !== undefined && req.body?.endTime !== null && req.body?.endTime !== ''
+      ? Number(req.body.endTime)
+      : undefined;
+
+  const rawOutro = req.body?.outroChannel;
+  const outroChannel: OutroChannel | undefined =
+    rawOutro === 'fisfisbangla' || rawOutro === 'rongintoon' || rawOutro === 'none'
+      ? rawOutro
+      : undefined;
 
   const history = readHistory();
   const sourceItem = history.find((h) => h.id === id);
@@ -2284,14 +2521,22 @@ router.post('/:id/convert-vertical', (req: Request, res: Response) => {
     id: jobId,
     status: 'queued',
     progress: 5,
-    message: 'Starting 16:9 to 9:16 conversion...',
+    message:
+      parsedStart !== undefined || parsedEnd !== undefined
+        ? 'Starting trimmed Reels / Shorts video creation...'
+        : 'Starting 9:16 conversion...',
     totalScenes: sourceItem.scenes.length,
     completedScenes: 0,
     scenes: [],
   };
   jobs.set(jobId, initialJob);
 
-  void processConvertVerticalJob(jobId, sourceItem, fitMode);
+  void processConvertVerticalJob(jobId, sourceItem, {
+    fitMode,
+    startTime: Number.isFinite(parsedStart) ? parsedStart : undefined,
+    endTime: Number.isFinite(parsedEnd) ? parsedEnd : undefined,
+    outroChannel,
+  });
 
   res.status(202).json({ success: true, data: initialJob });
 });

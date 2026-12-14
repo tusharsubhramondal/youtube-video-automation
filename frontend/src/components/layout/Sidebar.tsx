@@ -17,6 +17,7 @@ import {
   Flame,
   Wand2,
   FileText,
+  Scissors,
   Send,
   ChevronDown,
   ChevronRight,
@@ -60,6 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentProjectId }) => {
     },
     { label: 'Video Projects', path: '/projects', icon: Video },
     { label: 'AI Image Studio', path: '/image-generator', icon: Wand2 },
+    { label: 'Audio Studio', path: '/audio-studio', icon: Scissors, badge: 'FREE' },
     { label: 'Transcript Video', path: '/transcript-studio', icon: FileText },
     { label: 'Publish Hub', path: '/publish-hub', icon: Send, badge: 'FB+IG+YT' },
     {

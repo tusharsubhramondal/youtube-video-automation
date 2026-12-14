@@ -30,8 +30,14 @@ export const upload = multer({
       'video/quicktime',
       'audio/mpeg',
       'audio/wav',
+      'audio/x-wav',
+      'audio/wave',
       'audio/mp3',
       'audio/ogg',
+      'audio/mp4',
+      'audio/x-m4a',
+      'audio/aac',
+      'audio/flac',
     ];
     if (allowedMimes.includes(file.mimetype)) {
       cb(null, true);
