@@ -87,6 +87,9 @@ export const PublishHub: React.FC = () => {
   const [selectedYtId, setSelectedYtId] = useState('');
   const [ytPrivacy, setYtPrivacy] = useState<'PRIVATE' | 'UNLISTED' | 'PUBLIC'>('PRIVATE');
   const [ytCategory, setYtCategory] = useState('24');
+  const [ytMadeForKids, setYtMadeForKids] = useState(false);
+  const [ytPaidPromotion, setYtPaidPromotion] = useState(false);
+  const [ytContainsSyntheticMedia, setYtContainsSyntheticMedia] = useState(false);
   const [ytAutoTagShorts, setYtAutoTagShorts] = useState(true);
   const [ytUploadSubtitles, setYtUploadSubtitles] = useState(true);
 
@@ -325,6 +328,9 @@ export const PublishHub: React.FC = () => {
           youtubeAccountId: selectedYtId || undefined,
           privacyStatus: ytPrivacy,
           categoryId: ytCategory,
+          madeForKids: ytMadeForKids,
+          containsSyntheticMedia: ytContainsSyntheticMedia,
+          hasPaidProductPlacement: ytPaidPromotion,
           autoTagShorts: ytAutoTagShorts,
           uploadSubtitles: ytUploadSubtitles,
           customTitle: ytTitle,
@@ -1190,6 +1196,53 @@ export const PublishHub: React.FC = () => {
                             placeholder="bangla story, bangla audio story, fisfisbangla"
                             className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:ring-1 focus:ring-rose-500"
                           />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div>
+                            <label className="block text-slate-300 font-medium mb-1">
+                              Audience (Made for Kids?)
+                            </label>
+                            <select
+                              value={ytMadeForKids ? 'yes' : 'no'}
+                              onChange={(e) => setYtMadeForKids(e.target.value === 'yes')}
+                              disabled={!ytEnabled}
+                              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-white focus:ring-1 focus:ring-rose-500"
+                            >
+                              <option value="no">No (Not made for kids)</option>
+                              <option value="yes">Yes (Made for kids)</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-slate-300 font-medium mb-1">
+                              Paid Promotion
+                            </label>
+                            <select
+                              value={ytPaidPromotion ? 'yes' : 'no'}
+                              onChange={(e) => setYtPaidPromotion(e.target.value === 'yes')}
+                              disabled={!ytEnabled}
+                              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-white focus:ring-1 focus:ring-rose-500"
+                            >
+                              <option value="no">No</option>
+                              <option value="yes">Yes (Paid / Sponsored)</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-slate-300 font-medium mb-1">
+                              AI / Altered Content
+                            </label>
+                            <select
+                              value={ytContainsSyntheticMedia ? 'yes' : 'no'}
+                              onChange={(e) => setYtContainsSyntheticMedia(e.target.value === 'yes')}
+                              disabled={!ytEnabled}
+                              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-white focus:ring-1 focus:ring-rose-500"
+                            >
+                              <option value="no">No</option>
+                              <option value="yes">Yes (AI / Synthetic)</option>
+                            </select>
+                          </div>
                         </div>
 
                         <div className="space-y-2 pt-1">

@@ -25,10 +25,16 @@ export async function renderCaptionPngOverlays(params: {
   watermark?: string;
   width: number;
   height: number;
-  captionPosition: 'center' | 'bottom';
+  captionPosition: 'center' | 'bottom' | 'none';
   outputDir: string;
 }): Promise<RenderOverlaysResult> {
   const { captions, watermark, width, height, captionPosition, outputDir } = params;
+  const cleanWatermarkText = (watermark || '').trim();
+  if (captions.length === 0 && !cleanWatermarkText) {
+    return { captions: [] };
+  }
+  const effectivePosition: 'center' | 'bottom' =
+    captionPosition === 'none' ? 'bottom' : captionPosition;
   if (!fs.existsSync(outputDir)) {
     fs.mkdirSync(outputDir, { recursive: true });
   }
@@ -44,14 +50,14 @@ export async function renderCaptionPngOverlays(params: {
   const manifest = {
     width,
     height,
-    captionPosition,
+    captionPosition: effectivePosition,
     captionFontFamily,
     captionFontSize,
     captionLineHeight,
     isIndic: hasIndic,
-    watermark: (watermark || '').trim(),
+    watermark: cleanWatermarkText,
     watermarkFontSize: wmFontSize,
-    watermarkPngPath: watermark?.trim() ? path.join(outputDir, 'watermark.png') : '',
+    watermarkPngPath: cleanWatermarkText ? path.join(outputDir, 'watermark.png') : '',
     captions: captions.map((c, idx) => ({
       id: c.id,
       text: c.text.trim(),

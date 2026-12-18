@@ -121,6 +121,9 @@ export interface YouTubeUploadParams {
   tags: string[];
   categoryId: string;
   privacyStatus: 'private' | 'unlisted' | 'public';
+  madeForKids?: boolean;
+  containsSyntheticMedia?: boolean;
+  hasPaidProductPlacement?: boolean;
   thumbnailPath?: string;
   subtitlePath?: string;
   subtitleLanguage?: string;

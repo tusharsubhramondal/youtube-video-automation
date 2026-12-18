@@ -350,7 +350,7 @@ export interface TranscriptVideoItem {
   height: number;
   style: string;
   watermark: string;
-  captionPosition: 'center' | 'bottom';
+  captionPosition: 'center' | 'bottom' | 'none';
   transition: 'fade' | 'cut';
   audioMode?: 'bgm' | 'tts';
   voiceStyle?: string;
@@ -359,6 +359,7 @@ export interface TranscriptVideoItem {
   outroChannel?: OutroChannel;
   bgmUrl?: string | null;
   bgmVolume: number;
+  isCustomVideo?: boolean;
   hasOriginalAudioBackup?: boolean;
   hasPreWatermarkBackup?: boolean;
   socialMetadata?: TranscriptSocialMetadata;
@@ -394,7 +395,7 @@ export const transcriptStudioService = {
     respectTimestamps?: boolean;
     stripRomanized?: boolean;
     watermark?: string;
-    captionPosition: 'center' | 'bottom';
+    captionPosition: 'center' | 'bottom' | 'none';
     transition: 'fade' | 'cut';
     audioMode?: 'bgm' | 'tts';
     voiceStyle?: string;
@@ -446,9 +447,23 @@ export const transcriptStudioService = {
       startTime?: number;
       endTime?: number;
       outroChannel?: OutroChannel;
+      captionPosition?: 'center' | 'bottom' | 'none';
     }
   ): Promise<TranscriptJobState> => {
     const res = await api.post(`/transcript-studio/${id}/convert-vertical`, payload || {});
+    return res.data.data;
+  },
+  importCustomVideo: async (
+    file: File,
+    options?: { title?: string; watermark?: string }
+  ): Promise<TranscriptVideoItem> => {
+    const formData = new FormData();
+    formData.append('video', file);
+    if (options?.title) formData.append('title', options.title);
+    if (options?.watermark) formData.append('watermark', options.watermark);
+    const res = await api.post('/transcript-studio/import-video', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
     return res.data.data;
   },
   generateSocialMetadataForVideo: async (
@@ -647,6 +662,9 @@ export const publishHubService = {
       youtubeAccountId?: string;
       privacyStatus: 'PRIVATE' | 'UNLISTED' | 'PUBLIC';
       categoryId?: string;
+      madeForKids?: boolean;
+      containsSyntheticMedia?: boolean;
+      hasPaidProductPlacement?: boolean;
       autoTagShorts?: boolean;
       uploadSubtitles?: boolean;
       customTitle?: string;

@@ -83,7 +83,7 @@ export const TranscriptStudio: React.FC = () => {
   const [aspectRatio, setAspectRatio] = useState<'9:16' | '16:9' | '1:1'>('9:16');
   const [style, setStyle] = useState<string>('lofi_anime');
   const [watermark, setWatermark] = useState<string>('');
-  const [captionPosition, setCaptionPosition] = useState<'center' | 'bottom'>('center');
+  const [captionPosition, setCaptionPosition] = useState<'center' | 'bottom' | 'none'>('center');
   const [transition, setTransition] = useState<'fade' | 'cut'>('fade');
   const [secondsPerScene, setSecondsPerScene] = useState<string>('');
   const [respectTimestamps, setRespectTimestamps] = useState<boolean>(true);
@@ -114,7 +114,9 @@ export const TranscriptStudio: React.FC = () => {
   const [trimStartText, setTrimStartText] = useState<string>('00:00');
   const [trimEndText, setTrimEndText] = useState<string>('');
   const [trimOutroChannel, setTrimOutroChannel] = useState<OutroChannel>('none');
+  const [trimCaptionMode, setTrimCaptionMode] = useState<'auto' | 'center' | 'bottom' | 'none'>('auto');
   const [isStartingConvert, setIsStartingConvert] = useState(false);
+  const [isUploadingCustomVideo, setIsUploadingCustomVideo] = useState(false);
 
   // On-demand Title, Description (<= 200 words) & Hashtags (<= 8)
   const [socialMeta, setSocialMeta] = useState<TranscriptSocialMetadata | null>(null);
@@ -128,6 +130,7 @@ export const TranscriptStudio: React.FC = () => {
   const pollRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const remixInputRef = useRef<HTMLInputElement | null>(null);
+  const customVideoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     loadHistory();
@@ -167,6 +170,7 @@ export const TranscriptStudio: React.FC = () => {
         activeVideo.outroChannel || (activeVideo.includeOutro ? 'fisfisbangla' : 'none')
       );
       setVerticalFitMode(activeVideo.aspectRatio === '9:16' ? 'blur_landscape' : 'blur_fit');
+      setTrimCaptionMode(activeVideo.captionPosition === 'none' ? 'none' : 'auto');
     }
   }, [activeVideo?.id, activeVideo?.socialMetadata, activeVideo?.watermark]);
 
@@ -285,12 +289,34 @@ export const TranscriptStudio: React.FC = () => {
         fitMode: verticalFitMode,
         ...(isTrimmed ? { startTime: clampedStart, endTime: clampedEnd } : {}),
         outroChannel: trimOutroChannel,
+        ...(trimCaptionMode !== 'auto' ? { captionPosition: trimCaptionMode } : {}),
       });
       startPollingJob(job);
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to trim/convert video');
     } finally {
       setIsStartingConvert(false);
+    }
+  };
+
+  const handleUploadCustomVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsUploadingCustomVideo(true);
+    setErrorMsg(null);
+    try {
+      const imported = await transcriptStudioService.importCustomVideo(file, {
+        watermark: watermark.trim() || undefined,
+      });
+      setHistory((prev) => [imported, ...prev]);
+      setActiveVideo(imported);
+    } catch (err: any) {
+      setErrorMsg(
+        err?.response?.data?.error || err?.message || 'Failed to upload custom video (max 2GB MP4/MOV/WEBM)'
+      );
+    } finally {
+      setIsUploadingCustomVideo(false);
+      if (customVideoInputRef.current) customVideoInputRef.current.value = '';
     }
   };
 
@@ -587,11 +613,12 @@ export const TranscriptStudio: React.FC = () => {
                 <label className="block text-xs font-semibold text-slate-300 mb-1">Caption Position</label>
                 <select
                   value={captionPosition}
-                  onChange={(e) => setCaptionPosition(e.target.value as 'center' | 'bottom')}
+                  onChange={(e) => setCaptionPosition(e.target.value as 'center' | 'bottom' | 'none')}
                   className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-white focus:ring-2 focus:ring-brand-500"
                 >
                   <option value="center">Center Screen (Like Sample)</option>
                   <option value="bottom">Bottom Safe Zone</option>
+                  <option value="none">No Subtitles (Clean Video)</option>
                 </select>
               </div>
 
@@ -1037,6 +1064,28 @@ export const TranscriptStudio: React.FC = () => {
                         </select>
                       </div>
 
+                      {!activeVideo.isCustomVideo && (
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] text-slate-300 shrink-0">
+                            Subtitles on Video
+                          </label>
+                          <select
+                            value={trimCaptionMode}
+                            onChange={(e) =>
+                              setTrimCaptionMode(
+                                e.target.value as 'auto' | 'center' | 'bottom' | 'none'
+                              )
+                            }
+                            className="bg-slate-900 border border-slate-700 rounded-md px-2.5 py-1 text-[11px] text-white focus:ring-2 focus:ring-indigo-500"
+                          >
+                            <option value="auto">Auto (Match layout)</option>
+                            <option value="bottom">Bottom Subtitles</option>
+                            <option value="center">Center Text</option>
+                            <option value="none">No Subtitles (Clean Video)</option>
+                          </select>
+                        </div>
+                      )}
+
                       <Button
                         type="button"
                         size="sm"
@@ -1279,12 +1328,42 @@ export const TranscriptStudio: React.FC = () => {
             )}
           </Card>
 
-          {history.length > 0 && (
-            <Card className="space-y-3">
-              <h3 className="text-sm font-semibold text-white border-b border-slate-800 pb-2 flex items-center gap-2">
+          <Card className="space-y-3">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2 flex-wrap">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-brand-400" />
                 Recent Transcript Videos ({history.length})
               </h3>
+              <div>
+                <input
+                  ref={customVideoInputRef}
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime"
+                  onChange={handleUploadCustomVideo}
+                  className="hidden"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => customVideoInputRef.current?.click()}
+                  disabled={isUploadingCustomVideo}
+                >
+                  {isUploadingCustomVideo ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                      Uploading...
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-3.5 h-3.5 mr-1" />
+                      Upload Custom MP4
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
+            {history.length > 0 ? (
               <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                 {history.map((item) => (
                   <div
@@ -1306,7 +1385,7 @@ export const TranscriptStudio: React.FC = () => {
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-white truncate">{item.title}</p>
                         <p className="text-[11px] text-slate-400">
-                          {item.aspectRatio} • {item.scenes.length} scenes • {item.totalDuration}s
+                          {item.aspectRatio} • {item.isCustomVideo ? 'Custom MP4' : `${item.scenes.length} scenes`} • {item.totalDuration}s
                         </p>
                       </div>
                     </div>
@@ -1324,8 +1403,12 @@ export const TranscriptStudio: React.FC = () => {
                   </div>
                 ))}
               </div>
-            </Card>
-          )}
+            ) : (
+              <p className="text-xs text-slate-400 py-2">
+                No videos yet. Generate one from a transcript or click Upload Custom MP4 to convert 16:9 ↔ 9:16.
+              </p>
+            )}
+          </Card>
         </div>
 
         {/* Right Side Space: On-Demand Title, Description (<= 200 words) & Hashtags (<= 8) */}

@@ -129,28 +129,64 @@ export class GoogleYouTubeProvider implements YouTubeProvider {
 
     logger.info(`Starting YouTube video upload: "${params.title}"`);
 
-    const insertPayload = () => ({
-      part: ['snippet', 'status'],
-      requestBody: {
-        snippet: {
-          title: params.title,
-          description: params.description,
-          tags: params.tags,
-          categoryId: params.categoryId || '22',
+    const insertPayload = (includeExtraFlags = true) => {
+      const includePaidDetails =
+        includeExtraFlags && params.hasPaidProductPlacement === true;
+      const parts = includePaidDetails
+        ? ['snippet', 'status', 'paidProductPlacementDetails']
+        : ['snippet', 'status'];
+
+      return {
+        part: parts,
+        requestBody: {
+          snippet: {
+            title: params.title,
+            description: params.description,
+            tags: params.tags,
+            categoryId: params.categoryId || '22',
+          },
+          status: {
+            privacyStatus: params.privacyStatus,
+            selfDeclaredMadeForKids: Boolean(params.madeForKids),
+            ...(includeExtraFlags && typeof params.containsSyntheticMedia === 'boolean'
+              ? { containsSyntheticMedia: params.containsSyntheticMedia }
+              : {}),
+          },
+          ...(includePaidDetails
+            ? {
+                paidProductPlacementDetails: {
+                  hasPaidProductPlacement: Boolean(params.hasPaidProductPlacement),
+                },
+              }
+            : {}),
+        } as any,
+        media: {
+          body: fs.createReadStream(params.videoFilePath),
         },
-        status: {
-          privacyStatus: params.privacyStatus,
-          selfDeclaredMadeForKids: false,
-        },
-      },
-      media: {
-        body: fs.createReadStream(params.videoFilePath),
-      },
-    });
+      };
+    };
+
+    const insertVideoWithFlagFallback = async (): Promise<any> => {
+      try {
+        return await youtube.videos.insert(insertPayload(true));
+      } catch (err: any) {
+        const msg = String(err?.message || err?.response?.data?.error?.message || '');
+        const isOptionalFlagRejected =
+          err?.status === 400 &&
+          /containsSyntheticMedia|paidProductPlacementDetails|unexpectedPart|unknown|invalid/i.test(msg);
+        if (isOptionalFlagRejected) {
+          logger.warn(
+            `[GoogleYouTubeProvider] YouTube rejected synthetic/paid metadata flags (${msg}); retrying upload with core fields only.`
+          );
+          return await youtube.videos.insert(insertPayload(false));
+        }
+        throw err;
+      }
+    };
 
     let res: any;
     try {
-      res = await youtube.videos.insert(insertPayload());
+      res = await insertVideoWithFlagFallback();
     } catch (uploadErr: any) {
       const isAuthError = uploadErr.status === 401 || uploadErr.code === 401 || uploadErr.message?.includes('Invalid Credentials') || uploadErr.message?.includes('invalid_grant');
       if (isAuthError && params.tokens?.refresh_token) {
@@ -159,7 +195,7 @@ export class GoogleYouTubeProvider implements YouTubeProvider {
           const refreshed = await this.oauth2Client.refreshAccessToken();
           if (refreshed.credentials) {
             this.oauth2Client.setCredentials(refreshed.credentials);
-            res = await youtube.videos.insert(insertPayload());
+            res = await insertVideoWithFlagFallback();
           } else {
             throw uploadErr;
           }

@@ -6,7 +6,7 @@ import { getImageProvider } from '../providers/image/index.js';
 import { CloudflareImageProvider } from '../providers/image/cloudflare.image.provider.js';
 import { EdgeTTSProvider } from '../providers/tts/edge.tts.provider.js';
 import { ffmpeg } from '../services/ffmpeg.service.js';
-import { upload } from '../middlewares/upload.middleware.js';
+import { upload, videoUpload } from '../middlewares/upload.middleware.js';
 import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
 import { safeParseJson } from '../utils/json.util.js';
@@ -77,7 +77,7 @@ export interface TranscriptVideoItem {
   height: number;
   style: string;
   watermark: string;
-  captionPosition: 'center' | 'bottom';
+  captionPosition: 'center' | 'bottom' | 'none';
   transition: 'fade' | 'cut';
   audioMode?: 'bgm' | 'tts';
   voiceStyle?: string;
@@ -86,6 +86,7 @@ export interface TranscriptVideoItem {
   outroChannel?: OutroChannel;
   bgmUrl?: string | null;
   bgmVolume: number;
+  isCustomVideo?: boolean;
   hasOriginalAudioBackup?: boolean;
   hasPreWatermarkBackup?: boolean;
   socialMetadata?: TranscriptSocialMetadata;
@@ -706,10 +707,11 @@ export function buildAssSubtitles(params: {
   width: number;
   height: number;
   aspectRatio: '9:16' | '16:9' | '1:1';
-  captionPosition: 'center' | 'bottom';
+  captionPosition: 'center' | 'bottom' | 'none';
   watermark: string;
 }): string {
   const { scenes, totalDuration, width, height, aspectRatio, captionPosition, watermark } = params;
+  const effectivePos: 'center' | 'bottom' = captionPosition === 'none' ? 'bottom' : captionPosition;
   const allText = scenes.map((s) => s.captionText).join(' ');
   const hasIndic = /[\u0980-\u09FF\u0900-\u097F]/.test(allText);
 
@@ -717,14 +719,14 @@ export function buildAssSubtitles(params: {
   const fontName = hasIndic ? 'Nirmala UI' : 'Segoe Print';
   const fontItalic = hasIndic ? 0 : -1;
   const fontSize = aspectRatio === '9:16' ? (hasIndic ? 54 : 58) : aspectRatio === '1:1' ? 46 : 48;
-  const alignment = captionPosition === 'center' ? 5 : 2;
-  const marginV = captionPosition === 'center' ? 20 : aspectRatio === '9:16' ? 210 : 75;
+  const alignment = effectivePos === 'center' ? 5 : 2;
+  const marginV = effectivePos === 'center' ? 20 : aspectRatio === '9:16' ? 210 : 75;
   const marginSide = aspectRatio === '9:16' ? 70 : 90;
   const maxChars = aspectRatio === '9:16' ? (hasIndic ? 24 : 26) : aspectRatio === '1:1' ? 30 : 44;
 
   const wmSize = aspectRatio === '9:16' ? 30 : 26;
   const wmMarginV =
-    captionPosition === 'center' ? Math.round(height * 0.24) : Math.round(height * 0.045);
+    effectivePos === 'center' ? Math.round(height * 0.24) : Math.round(height * 0.045);
 
   const lines: string[] = [
     '[Script Info]',
@@ -769,18 +771,22 @@ export function buildAssSubtitles(params: {
   return lines.join('\n');
 }
 
-function probeMediaInfo(filePath: string): Promise<{ duration: number; hasAudio: boolean }> {
+function probeMediaInfo(
+  filePath: string
+): Promise<{ duration: number; hasAudio: boolean; width: number; height: number }> {
   return new Promise((resolve) => {
     ffmpeg.ffprobe(filePath, (err, meta) => {
       if (err) {
-        resolve({ duration: 0, hasAudio: false });
+        resolve({ duration: 0, hasAudio: false, width: 0, height: 0 });
       } else {
-        const hasAudio = Array.isArray(meta?.streams)
-          ? meta.streams.some((s: any) => s.codec_type === 'audio')
-          : false;
+        const streams = Array.isArray(meta?.streams) ? meta.streams : [];
+        const hasAudio = streams.some((s: any) => s.codec_type === 'audio');
+        const vStream = streams.find((s: any) => s.codec_type === 'video');
         resolve({
           duration: Number(meta?.format?.duration || 0),
           hasAudio,
+          width: Number(vStream?.width || 0),
+          height: Number(vStream?.height || 0),
         });
       }
     });
@@ -1139,7 +1145,7 @@ export function stitchTranscriptVideo(params: {
       videoStageLabel = 'vgrain';
     }
 
-    // Apply DirectWrite PNG caption overlays if rendered; fallback to ASS on non-Windows
+    // Apply DirectWrite PNG caption overlays (if enabled) and/or independent watermark overlay
     if (captionOverlays.length > 0 && overlayInputIndices.some((idx) => idx >= 0)) {
       for (let i = 0; i < captionOverlays.length; i++) {
         const idx = overlayInputIndices[i];
@@ -1152,18 +1158,20 @@ export function stitchTranscriptVideo(params: {
         );
         videoStageLabel = nextLabel;
       }
-      if (watermarkInputIdx >= 0) {
-        const wmEnable =
-          typeof watermarkEndTime === 'number' && watermarkEndTime > 0
-            ? `:enable='between(t,0,${watermarkEndTime.toFixed(3)})'`
-            : '';
-        filters.push(
-          `[${videoStageLabel}][${watermarkInputIdx}:v]overlay=0:0:eof_action=repeat${wmEnable}[vwm]`
-        );
-        videoStageLabel = 'vwm';
-      }
-      filters.push(`[${videoStageLabel}]setsar=1[vout]`);
-    } else if (assPath && fs.existsSync(assPath)) {
+    }
+
+    if (watermarkInputIdx >= 0) {
+      const wmEnable =
+        typeof watermarkEndTime === 'number' && watermarkEndTime > 0
+          ? `:enable='between(t,0,${watermarkEndTime.toFixed(3)})'`
+          : '';
+      filters.push(
+        `[${videoStageLabel}][${watermarkInputIdx}:v]overlay=0:0:eof_action=repeat${wmEnable}[vwm]`
+      );
+      videoStageLabel = 'vwm';
+    }
+
+    if (captionOverlays.length === 0 && watermarkInputIdx < 0 && assPath && fs.existsSync(assPath)) {
       const escapedAss = escapeFfmpegPath(assPath);
       filters.push(`[${videoStageLabel}]ass='${escapedAss}',setsar=1[vout]`);
     } else {
@@ -1272,7 +1280,7 @@ async function processTranscriptJob(
     respectTimestamps: boolean;
     stripRomanized: boolean;
     watermark: string;
-    captionPosition: 'center' | 'bottom';
+    captionPosition: 'center' | 'bottom' | 'none';
     transition: 'fade' | 'cut';
     audioMode: 'bgm' | 'tts';
     voiceStyle?: string;
@@ -1413,26 +1421,31 @@ async function processTranscriptJob(
     let watermarkPngPath: string | undefined;
     let assPath: string | undefined;
 
+    const showSubtitles = payload.captionPosition !== 'none';
     if (process.platform === 'win32') {
-      const renderedOverlays = await renderCaptionPngOverlays({
-        captions: timedOverlaySpecs,
-        watermark: payload.watermark,
-        width: ratioCfg.renderW,
-        height: ratioCfg.renderH,
-        captionPosition: payload.captionPosition,
-        outputDir: path.join(jobDir, 'overlays'),
-      });
-      captionOverlays = renderedOverlays.captions;
-      watermarkPngPath = renderedOverlays.watermarkPngPath;
-    } else {
+      if (showSubtitles || payload.watermark.trim()) {
+        const renderedOverlays = await renderCaptionPngOverlays({
+          captions: showSubtitles ? timedOverlaySpecs : [],
+          watermark: payload.watermark,
+          width: ratioCfg.renderW,
+          height: ratioCfg.renderH,
+          captionPosition: payload.captionPosition,
+          outputDir: path.join(jobDir, 'overlays'),
+        });
+        captionOverlays = renderedOverlays.captions;
+        watermarkPngPath = renderedOverlays.watermarkPngPath;
+      }
+    } else if (showSubtitles || payload.watermark.trim()) {
       const assContent = buildAssSubtitles({
-        scenes: scenes.map((s, idx) => ({
-          captionText: s.captionText,
-          startTime: timedOverlaySpecs.find((t) => t.id.startsWith(`s${idx + 1}_`))?.startTime || 0,
-          endTime:
-            [...timedOverlaySpecs].reverse().find((t) => t.id.startsWith(`s${idx + 1}_`))?.endTime ||
-            totalDuration,
-        })),
+        scenes: showSubtitles
+          ? scenes.map((s, idx) => ({
+              captionText: s.captionText,
+              startTime: timedOverlaySpecs.find((t) => t.id.startsWith(`s${idx + 1}_`))?.startTime || 0,
+              endTime:
+                [...timedOverlaySpecs].reverse().find((t) => t.id.startsWith(`s${idx + 1}_`))?.endTime ||
+                totalDuration,
+            }))
+          : [],
         totalDuration,
         width: ratioCfg.renderW,
         height: ratioCfg.renderH,
@@ -1582,6 +1595,330 @@ export interface ConvertVerticalOptions {
   startTime?: number;
   endTime?: number;
   outroChannel?: OutroChannel;
+  captionPosition?: 'center' | 'bottom' | 'none';
+}
+
+async function processCustomVideoConvertOrTrim(params: {
+  jobId: string;
+  job: TranscriptJobState;
+  sourceItem: TranscriptVideoItem;
+  sourceVideoPath: string;
+  jobDir: string;
+  fitMode: 'blur_fit' | 'crop_fill' | 'blur_landscape' | 'keep';
+  startTime?: number;
+  endTime?: number;
+  requestedOutroOverride?: OutroChannel;
+}) {
+  const {
+    jobId,
+    job,
+    sourceItem,
+    sourceVideoPath,
+    jobDir,
+    fitMode,
+    startTime,
+    endTime,
+    requestedOutroOverride,
+  } = params;
+
+  const targetAspectRatio: '16:9' | '9:16' | '1:1' =
+    fitMode === 'keep'
+      ? sourceItem.aspectRatio
+      : fitMode === 'blur_landscape'
+        ? '16:9'
+        : '9:16';
+  const ratioCfg = ASPECT_CONFIGS[targetAspectRatio] || ASPECT_CONFIGS['9:16'];
+  const W = ratioCfg.renderW;
+  const H = ratioCfg.renderH;
+
+  const { duration: sourceDur, hasAudio } = await probeMediaInfo(sourceVideoPath);
+  if (!sourceDur || sourceDur <= 0.2) {
+    throw new Error('Could not read uploaded video duration.');
+  }
+
+  const hasTrimInputs =
+    (typeof startTime === 'number' && Number.isFinite(startTime)) ||
+    (typeof endTime === 'number' && Number.isFinite(endTime));
+  const trimStart =
+    typeof startTime === 'number' && Number.isFinite(startTime)
+      ? Math.max(0, Math.min(sourceDur - 1, startTime))
+      : 0;
+  const trimEnd =
+    typeof endTime === 'number' && Number.isFinite(endTime)
+      ? Math.min(sourceDur, Math.max(trimStart + 2, endTime))
+      : sourceDur;
+  const isTrimmed = hasTrimInputs && (trimStart > 0.25 || trimEnd < sourceDur - 0.25);
+  const clipLen = Number((trimEnd - trimStart).toFixed(3));
+  if (clipLen < 2.0) {
+    throw new Error('Trim range must be at least 2 seconds long.');
+  }
+
+  const activeOutroChannel: OutroChannel =
+    requestedOutroOverride !== undefined
+      ? requestedOutroOverride
+      : sourceItem.outroChannel && sourceItem.outroChannel !== 'none'
+        ? sourceItem.outroChannel
+        : sourceItem.includeOutro
+          ? 'fisfisbangla'
+          : 'none';
+
+  job.status = 'stitching';
+  job.progress = 20;
+  job.totalScenes = 1;
+  job.message = isTrimmed
+    ? `Trimming & converting custom video (${formatShortMmSs(trimStart)}–${formatShortMmSs(trimEnd)}) → ${targetAspectRatio}...`
+    : `Converting custom video → ${targetAspectRatio}...`;
+
+  let watermarkPngPath: string | undefined;
+  if (process.platform === 'win32' && sourceItem.watermark?.trim()) {
+    const renderedWm = await renderCaptionPngOverlays({
+      captions: [],
+      watermark: sourceItem.watermark,
+      width: W,
+      height: H,
+      captionPosition: 'bottom',
+      outputDir: path.join(jobDir, 'overlays'),
+    });
+    watermarkPngPath = renderedWm.watermarkPngPath;
+  }
+
+  let outroCardPath: string | undefined;
+  let outroWavPath: string | undefined;
+  let outroDur = 0;
+
+  if (activeOutroChannel !== 'none') {
+    const channelCfg = OUTRO_CHANNEL_CONFIGS[activeOutroChannel];
+    const outroCover = resolveOutroAsset(channelCfg.coverFile);
+    let outroVoice = resolveOutroAsset(channelCfg.voiceFile);
+    if (!outroVoice) {
+      try {
+        const genOutro = path.join(jobDir, `${activeOutroChannel}_outro_voice.mp3`);
+        await edgeTtsProvider.generateSpeech({
+          text: channelCfg.fallbackText,
+          voiceStyle: 'bn-IN-TanishaaNeural',
+          language: 'Bengali',
+          outputPath: genOutro,
+        });
+        outroVoice = genOutro;
+      } catch (ttsErr: any) {
+        logger.warn(`[TranscriptStudio] Fallback outro TTS failed on custom video: ${ttsErr.message}`);
+      }
+    }
+    if (outroCover && outroVoice && fs.existsSync(outroVoice)) {
+      outroCardPath = path.join(jobDir, 'outro_card.png');
+      await renderOutroCardPng({
+        coverPath: outroCover,
+        outputPath: outroCardPath,
+        width: W,
+        height: H,
+        handleText: sourceItem.watermark || channelCfg.defaultHandle,
+        channel: activeOutroChannel,
+      });
+      const outroVoiceDur = await probeMediaDuration(outroVoice);
+      outroDur = Math.max(4.5, Number(((outroVoiceDur || 6.0) + 0.5).toFixed(2)));
+      const outroFadeOut = Math.max(0, outroDur - 0.35).toFixed(3);
+      outroWavPath = path.join(jobDir, 'outro_audio.wav');
+      await new Promise<void>((resolve, reject) => {
+        ffmpeg(outroVoice!)
+          .audioFilters(['adelay=200|200', 'apad', `afade=t=out:st=${outroFadeOut}:d=0.35`])
+          .outputOptions(['-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2', '-t', `${outroDur.toFixed(3)}`])
+          .output(outroWavPath!)
+          .on('end', () => resolve())
+          .on('error', (err) => reject(err))
+          .run();
+      });
+    }
+  }
+
+  const outputFilename = `${jobId}.mp4`;
+  const outputPath = path.join(jobDir, outputFilename);
+
+  const cmd = ffmpeg();
+  let inputIdx = 0;
+
+  // Input 0: source MP4 (seeked & trimmed if requested)
+  if (isTrimmed) {
+    cmd.input(sourceVideoPath).inputOptions(['-ss', `${trimStart.toFixed(3)}`, '-t', `${clipLen}`]);
+  } else {
+    cmd.input(sourceVideoPath);
+  }
+  const srcIdx = inputIdx++;
+
+  let wmIdx = -1;
+  if (watermarkPngPath && fs.existsSync(watermarkPngPath)) {
+    cmd.input(watermarkPngPath);
+    wmIdx = inputIdx++;
+  }
+
+  let outroImgIdx = -1;
+  let outroAudIdx = -1;
+  const hasOutro = Boolean(outroCardPath && outroWavPath && fs.existsSync(outroCardPath) && fs.existsSync(outroWavPath));
+  if (hasOutro) {
+    cmd.input(outroCardPath!).inputOptions(['-framerate', '30', '-loop', '1', '-t', `${outroDur}`]);
+    outroImgIdx = inputIdx++;
+    cmd.input(outroWavPath!);
+    outroAudIdx = inputIdx++;
+  }
+
+  let silentIdx = -1;
+  if (!hasAudio) {
+    cmd.input(`aevalsrc=0:d=${clipLen}:s=44100:c=stereo`).inputFormat('lavfi');
+    silentIdx = inputIdx++;
+  }
+
+  const filters: string[] = [];
+  if (fitMode === 'blur_fit' || fitMode === 'blur_landscape') {
+    filters.push(
+      `[${srcIdx}:v]split=2[bg][fg]`,
+      `[bg]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},boxblur=24:4,eq=brightness=-0.16:saturation=0.9[bgb]`,
+      `[fg]scale=${W}:${H}:force_original_aspect_ratio=decrease[fgs]`,
+      `[bgb][fgs]overlay=(W-w)/2:(H-h)/2,fps=30,format=yuv420p,setsar=1[vframed]`
+    );
+  } else if (fitMode === 'crop_fill') {
+    filters.push(
+      `[${srcIdx}:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=30,format=yuv420p,setsar=1[vframed]`
+    );
+  } else {
+    filters.push(
+      `[${srcIdx}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p,setsar=1[vframed]`
+    );
+  }
+
+  let mainVideoLabel = 'vframed';
+  if (wmIdx >= 0) {
+    filters.push(`[${mainVideoLabel}][${wmIdx}:v]overlay=0:0:eof_action=repeat[vwm]`);
+    mainVideoLabel = 'vwm';
+  }
+
+  if (hasAudio) {
+    const fadeOutSt = Math.max(0, clipLen - 0.25).toFixed(3);
+    const fadeFilter = isTrimmed ? `,afade=t=in:st=0:d=0.12,afade=t=out:st=${fadeOutSt}:d=0.25` : '';
+    filters.push(
+      `[${srcIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo${fadeFilter}[amain]`
+    );
+  } else {
+    filters.push(
+      `[${silentIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[amain]`
+    );
+  }
+
+  if (hasOutro) {
+    filters.push(
+      `[${outroImgIdx}:v]scale=${W}:${H},fps=30,format=yuv420p,setsar=1[voutro]`,
+      `[${outroAudIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[aoutro]`,
+      `[${mainVideoLabel}][voutro]concat=n=2:v=1:a=0[vout]`,
+      `[amain][aoutro]concat=n=2:v=0:a=1[aout]`
+    );
+  } else {
+    filters.push(`[${mainVideoLabel}]setsar=1[vout]`, `[amain]anull[aout]`);
+  }
+
+  const filterScriptPath = path.join(jobDir, 'filter_complex.txt');
+  fs.writeFileSync(filterScriptPath, filters.join(';\n'), 'utf-8');
+
+  await new Promise<void>((resolve, reject) => {
+    cmd
+      .outputOptions([
+        '-filter_complex_script',
+        filterScriptPath,
+        '-map',
+        '[vout]',
+        '-map',
+        '[aout]',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-map_metadata',
+        '-1',
+        '-movflags',
+        '+faststart',
+      ])
+      .output(outputPath)
+      .on('progress', (p) => {
+        if (typeof p.percent === 'number') {
+          job.progress = Math.min(95, 25 + Math.round((p.percent / 100) * 65));
+        }
+      })
+      .on('end', () => resolve())
+      .on('error', (err, _stdout, stderr) => {
+        logger.error('[TranscriptStudio] Custom video convert/trim error:', stderr || err.message);
+        reject(new Error(`Custom video conversion failed: ${err.message}`));
+      })
+      .run();
+  });
+
+  const thumbPath = path.join(jobDir, 'scene_1.png');
+  const thumbSeek = Math.min(1.0, Math.max(0.1, clipLen / 2));
+  await new Promise<void>((resolve) => {
+    ffmpeg(outputPath)
+      .screenshots({
+        timestamps: [thumbSeek],
+        filename: 'scene_1.png',
+        folder: jobDir,
+        size: `${W}x${H}`,
+      })
+      .on('end', () => resolve())
+      .on('error', () => resolve());
+  });
+
+  const finalDur = await probeMediaDuration(outputPath);
+  const baseTitle = sourceItem.title
+    .replace(/\s*\((9:16|16:9)\)\s*$/i, '')
+    .replace(/\s*\(Short [^)]+\)\s*$/i, '')
+    .trim();
+  const newTitle = isTrimmed
+    ? `${baseTitle} (Short ${formatShortMmSs(trimStart)}–${formatShortMmSs(trimEnd)})`
+    : targetAspectRatio === '9:16' && sourceItem.aspectRatio !== '9:16'
+      ? `${baseTitle} (9:16)`
+      : targetAspectRatio === '16:9' && sourceItem.aspectRatio !== '16:9'
+        ? `${baseTitle} (16:9)`
+        : `${baseTitle} (Copy)`;
+
+  const thumbUrl = fs.existsSync(thumbPath) ? `/uploads/transcript-studio/${jobId}/scene_1.png` : sourceItem.thumbnailUrl;
+  const newItem: TranscriptVideoItem = {
+    ...sourceItem,
+    id: jobId,
+    title: newTitle,
+    aspectRatio: targetAspectRatio,
+    width: W,
+    height: H,
+    captionPosition: 'none',
+    includeOutro: hasOutro,
+    outroChannel: hasOutro ? activeOutroChannel : 'none',
+    totalDuration: Number((finalDur || clipLen + outroDur).toFixed(2)),
+    videoUrl: `/uploads/transcript-studio/${jobId}/${outputFilename}`,
+    thumbnailUrl: thumbUrl,
+    scenes: [
+      {
+        sceneNumber: 1,
+        durationSeconds: Number(clipLen.toFixed(2)),
+        visualPrompt: 'Custom uploaded video',
+        captionText: '',
+        imageUrl: thumbUrl,
+      },
+    ],
+    isCustomVideo: true,
+    hasOriginalAudioBackup: false,
+    hasPreWatermarkBackup: false,
+    createdAt: new Date().toISOString(),
+  };
+
+  const history = readHistory();
+  history.unshift(newItem);
+  writeHistory(history.slice(0, 50));
+
+  job.completedScenes = 1;
+  job.status = 'completed';
+  job.progress = 100;
+  job.message = isTrimmed ? `Trimmed ${targetAspectRatio} video ready!` : `${targetAspectRatio} version ready!`;
+  job.result = newItem;
 }
 
 async function processConvertVerticalJob(
@@ -1589,7 +1926,13 @@ async function processConvertVerticalJob(
   sourceItem: TranscriptVideoItem,
   options: ConvertVerticalOptions
 ) {
-  const { fitMode, startTime, endTime, outroChannel: requestedOutroOverride } = options;
+  const {
+    fitMode,
+    startTime,
+    endTime,
+    outroChannel: requestedOutroOverride,
+    captionPosition: requestedCaptionOverride,
+  } = options;
   const job = jobs.get(jobId);
   if (!job) return;
 
@@ -1606,6 +1949,21 @@ async function processConvertVerticalJob(
   try {
     if (!fs.existsSync(sourceVideoPath)) {
       throw new Error('Source MP4 file not found on disk');
+    }
+
+    if (sourceItem.isCustomVideo) {
+      await processCustomVideoConvertOrTrim({
+        jobId,
+        job,
+        sourceItem,
+        sourceVideoPath,
+        jobDir,
+        fitMode,
+        startTime,
+        endTime,
+        requestedOutroOverride,
+      });
+      return;
     }
 
     const targetAspectRatio: '16:9' | '9:16' | '1:1' =
@@ -1845,10 +2203,15 @@ async function processConvertVerticalJob(
     }
 
     const totalMainDuration = durations.reduce((acc, d) => acc + d, 0);
-    const targetCaptionPos: 'center' | 'bottom' =
-      fitMode === 'blur_fit' || fitMode === 'blur_landscape'
-        ? 'bottom'
-        : sourceItem.captionPosition || 'center';
+    const targetCaptionPos: 'center' | 'bottom' | 'none' =
+      requestedCaptionOverride !== undefined
+        ? requestedCaptionOverride
+        : sourceItem.captionPosition === 'none'
+          ? 'none'
+          : fitMode === 'blur_fit' || fitMode === 'blur_landscape'
+            ? 'bottom'
+            : sourceItem.captionPosition || 'center';
+    const showSubtitles = targetCaptionPos !== 'none';
     const maxChars = targetAspectRatio === '16:9' ? 42 : 24;
 
     const timedOverlaySpecs: CaptionOverlaySpec[] = [];
@@ -1878,25 +2241,29 @@ async function processConvertVerticalJob(
     let assPath: string | undefined;
 
     if (process.platform === 'win32') {
-      const renderedOverlays = await renderCaptionPngOverlays({
-        captions: timedOverlaySpecs,
-        watermark: sourceItem.watermark || '',
-        width: ratioCfg.renderW,
-        height: ratioCfg.renderH,
-        captionPosition: targetCaptionPos,
-        outputDir: path.join(jobDir, 'overlays'),
-      });
-      captionOverlays = renderedOverlays.captions;
-      watermarkPngPath = renderedOverlays.watermarkPngPath;
-    } else {
+      if (showSubtitles || Boolean(sourceItem.watermark?.trim())) {
+        const renderedOverlays = await renderCaptionPngOverlays({
+          captions: showSubtitles ? timedOverlaySpecs : [],
+          watermark: sourceItem.watermark || '',
+          width: ratioCfg.renderW,
+          height: ratioCfg.renderH,
+          captionPosition: targetCaptionPos,
+          outputDir: path.join(jobDir, 'overlays'),
+        });
+        captionOverlays = renderedOverlays.captions;
+        watermarkPngPath = renderedOverlays.watermarkPngPath;
+      }
+    } else if (showSubtitles || Boolean(sourceItem.watermark?.trim())) {
       const assContent = buildAssSubtitles({
-        scenes: convertedScenes.map((s, idx) => ({
-          captionText: s.captionText,
-          startTime: timedOverlaySpecs.find((t) => t.id.startsWith(`s${idx + 1}_`))?.startTime || 0,
-          endTime:
-            [...timedOverlaySpecs].reverse().find((t) => t.id.startsWith(`s${idx + 1}_`))?.endTime ||
-            totalMainDuration,
-        })),
+        scenes: showSubtitles
+          ? convertedScenes.map((s, idx) => ({
+              captionText: s.captionText,
+              startTime: timedOverlaySpecs.find((t) => t.id.startsWith(`s${idx + 1}_`))?.startTime || 0,
+              endTime:
+                [...timedOverlaySpecs].reverse().find((t) => t.id.startsWith(`s${idx + 1}_`))?.endTime ||
+                totalMainDuration,
+            }))
+          : [],
         totalDuration: totalMainDuration,
         width: ratioCfg.renderW,
         height: ratioCfg.renderH,
@@ -2014,6 +2381,148 @@ router.post('/bgm', upload.single('audio'), async (req: Request, res: Response) 
   });
 });
 
+router.post(
+  '/import-video',
+  videoUpload.single('video'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ success: false, error: 'Video file (MP4/MOV/WEBM) is required' });
+      }
+
+      const uploadedPath = req.file.path;
+      const { duration, width, height } = await probeMediaInfo(uploadedPath);
+      if (!duration || duration <= 0.1) {
+        try {
+          fs.unlinkSync(uploadedPath);
+        } catch {
+          // ignore cleanup failure
+        }
+        return res.status(400).json({ success: false, error: 'Could not read video file metadata' });
+      }
+
+      const jobId = `tv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const { dir } = getStoragePaths();
+      const jobDir = path.join(dir, jobId);
+      fs.mkdirSync(jobDir, { recursive: true });
+
+      const outputFilename = `${jobId}.mp4`;
+      const outputPath = path.join(jobDir, outputFilename);
+      const isAlreadyMp4 = path.extname(req.file.originalname || '').toLowerCase() === '.mp4';
+
+      await new Promise<void>((resolve, reject) => {
+        const cmd = ffmpeg(uploadedPath);
+        if (isAlreadyMp4) {
+          cmd.outputOptions(['-c', 'copy', '-map_metadata', '-1', '-movflags', '+faststart']);
+        } else {
+          cmd.outputOptions([
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-pix_fmt',
+            'yuv420p',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '192k',
+            '-map_metadata',
+            '-1',
+            '-movflags',
+            '+faststart',
+          ]);
+        }
+        cmd
+          .output(outputPath)
+          .on('end', () => resolve())
+          .on('error', (err) => reject(err))
+          .run();
+      });
+
+      try {
+        fs.unlinkSync(uploadedPath);
+      } catch {
+        // ignore temp upload cleanup
+      }
+
+      const detectedRatio: '16:9' | '9:16' | '1:1' =
+        width > height ? '16:9' : height > width ? '9:16' : '1:1';
+      const fallbackCfg = ASPECT_CONFIGS[detectedRatio];
+      const finalW = width || fallbackCfg.renderW;
+      const finalH = height || fallbackCfg.renderH;
+
+      const thumbPath = path.join(jobDir, 'scene_1.png');
+      const seekSec = Math.min(1.0, Math.max(0.1, duration / 2));
+      await new Promise<void>((resolve) => {
+        ffmpeg(outputPath)
+          .screenshots({
+            timestamps: [seekSec],
+            filename: 'scene_1.png',
+            folder: jobDir,
+            size: `${finalW}x${finalH}`,
+          })
+          .on('end', () => resolve())
+          .on('error', () => resolve());
+      });
+
+      const rawBaseName = path.basename(
+        req.file.originalname || 'Custom Video',
+        path.extname(req.file.originalname || '')
+      );
+      const customTitle =
+        typeof req.body?.title === 'string' && req.body.title.trim()
+          ? req.body.title.trim()
+          : rawBaseName.replace(/[_-]+/g, ' ').trim() || 'Custom Uploaded Video';
+      const cleanWatermark =
+        typeof req.body?.watermark === 'string' ? req.body.watermark.trim() : '';
+
+      const thumbUrl = fs.existsSync(thumbPath)
+        ? `/uploads/transcript-studio/${jobId}/scene_1.png`
+        : undefined;
+      const durRounded = Number(duration.toFixed(2));
+
+      const item: TranscriptVideoItem = {
+        id: jobId,
+        title: customTitle,
+        transcript: '',
+        aspectRatio: detectedRatio,
+        width: finalW,
+        height: finalH,
+        style: 'custom_upload',
+        watermark: cleanWatermark,
+        captionPosition: 'none',
+        transition: 'cut',
+        includeOutro: false,
+        outroChannel: 'none',
+        bgmUrl: null,
+        bgmVolume: 0.25,
+        isCustomVideo: true,
+        totalDuration: durRounded,
+        videoUrl: `/uploads/transcript-studio/${jobId}/${outputFilename}`,
+        thumbnailUrl: thumbUrl,
+        scenes: [
+          {
+            sceneNumber: 1,
+            durationSeconds: durRounded,
+            visualPrompt: 'Custom uploaded video',
+            captionText: '',
+            imageUrl: thumbUrl,
+          },
+        ],
+        createdAt: new Date().toISOString(),
+      };
+
+      const history = readHistory();
+      history.unshift(item);
+      writeHistory(history.slice(0, 50));
+
+      res.status(201).json({ success: true, data: item });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 router.post('/generate', (req: Request, res: Response) => {
   const {
     transcript,
@@ -2041,7 +2550,8 @@ router.post('/generate', (req: Request, res: Response) => {
   const safeRatio: '9:16' | '16:9' | '1:1' =
     aspectRatio === '16:9' || aspectRatio === '1:1' ? aspectRatio : '9:16';
   const safeStyle = STYLE_PROMPTS[style] ? style : 'lofi_anime';
-  const safePos: 'center' | 'bottom' = captionPosition === 'bottom' ? 'bottom' : 'center';
+  const safePos: 'center' | 'bottom' | 'none' =
+    captionPosition === 'bottom' ? 'bottom' : captionPosition === 'none' ? 'none' : 'center';
   const safeTransition: 'fade' | 'cut' = transition === 'cut' ? 'cut' : 'fade';
   const safeAudioMode: 'bgm' | 'tts' = audioMode === 'tts' ? 'tts' : 'bgm';
   const parsedSec =
@@ -2510,6 +3020,12 @@ router.post('/:id/convert-vertical', (req: Request, res: Response) => {
       ? rawOutro
       : undefined;
 
+  const rawCapPos = req.body?.captionPosition;
+  const captionPosition: 'center' | 'bottom' | 'none' | undefined =
+    rawCapPos === 'center' || rawCapPos === 'bottom' || rawCapPos === 'none'
+      ? rawCapPos
+      : undefined;
+
   const history = readHistory();
   const sourceItem = history.find((h) => h.id === id);
   if (!sourceItem) {
@@ -2524,7 +3040,7 @@ router.post('/:id/convert-vertical', (req: Request, res: Response) => {
     message:
       parsedStart !== undefined || parsedEnd !== undefined
         ? 'Starting trimmed Reels / Shorts video creation...'
-        : 'Starting 9:16 conversion...',
+        : 'Starting video conversion...',
     totalScenes: sourceItem.scenes.length,
     completedScenes: 0,
     scenes: [],
@@ -2536,6 +3052,7 @@ router.post('/:id/convert-vertical', (req: Request, res: Response) => {
     startTime: Number.isFinite(parsedStart) ? parsedStart : undefined,
     endTime: Number.isFinite(parsedEnd) ? parsedEnd : undefined,
     outroChannel,
+    captionPosition,
   });
 
   res.status(202).json({ success: true, data: initialJob });

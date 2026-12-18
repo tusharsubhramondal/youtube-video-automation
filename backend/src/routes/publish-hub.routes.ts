@@ -84,7 +84,7 @@ function readTranscriptHistory(): TranscriptHistoryEntry[] {
   }
 }
 
-function normalizeHashtagsInput(raw?: string | string[]): string[] {
+function normalizeHashtagsInput(raw?: string | string[], maxCount = 5): string[] {
   if (!raw) return [];
   const items = Array.isArray(raw) ? raw : raw.split(/[\s,]+/);
   const seen = new Set<string>();
@@ -96,9 +96,18 @@ function normalizeHashtagsInput(raw?: string | string[]): string[] {
     if (!seen.has(tag.toLowerCase())) {
       seen.add(tag.toLowerCase());
       out.push(tag);
+      if (out.length >= maxCount) break;
     }
   }
   return out;
+}
+
+function trimShortDescription(text: string, maxChars = 140): string {
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  const sliced = clean.slice(0, maxChars);
+  const lastSpace = sliced.lastIndexOf(' ');
+  return `${(lastSpace > 40 ? sliced.slice(0, lastSpace) : sliced).trim()}...`;
 }
 
 function mapCategoryGuess(text?: string): string {
@@ -142,7 +151,13 @@ async function loadUnifiedVideos() {
 
     const uid = `transcript:${t.id}`;
     const baseTitle = t.socialMetadata?.title || t.title || 'Transcript Story';
-    const baseDesc = t.socialMetadata?.description || (t.transcript ? t.transcript.slice(0, 260) : baseTitle);
+    const isShortOrReel =
+      (t.aspectRatio || '9:16') === '9:16' ||
+      ((t.totalDuration || 0) > 0 && (t.totalDuration || 0) <= 180);
+    const rawDesc =
+      t.socialMetadata?.description ||
+      (t.transcript ? trimShortDescription(t.transcript, isShortOrReel ? 130 : 240) : baseTitle);
+    const baseDesc = isShortOrReel ? trimShortDescription(rawDesc, 160) : rawDesc;
     const channelHashtag =
       t.outroChannel === 'rongintoon'
         ? ['#rongintoon', '#banglacartoon', '#banglastory']
@@ -151,8 +166,8 @@ async function loadUnifiedVideos() {
           : ['#banglastory', '#bengalireels'];
     const baseTags =
       t.socialMetadata?.hashtags && t.socialMetadata.hashtags.length > 0
-        ? t.socialMetadata.hashtags
-        : channelHashtag;
+        ? t.socialMetadata.hashtags.slice(0, 5)
+        : channelHashtag.slice(0, 5);
 
     items.push({
       uid,
@@ -427,15 +442,28 @@ router.post('/generate-meta', async (req: Request, res: Response, next: NextFunc
     }
 
     const fallback = target.defaults;
+    const isShortOrReel =
+      target.aspectRatio === '9:16' || (target.durationSeconds > 0 && target.durationSeconds <= 180);
     try {
       const llm = await getLLMProvider('SEO');
       if (llm.generateText) {
+        const fbDescGuide = isShortOrReel
+          ? 'Very short, punchy 1-2 line caption (15-35 words max, under 180 chars) with a quick hook or question CTA'
+          : 'Engaging story/video caption (80-130 words) with an interactive question CTA for comments/shares';
+        const igDescGuide = isShortOrReel
+          ? 'Very short, scroll-stopping 1-2 line Reel caption (12-30 words max, under 160 chars) with a quick CTA'
+          : 'Punchy, scroll-stopping caption (50-90 words) with an engaging comment hook';
+        const ytDescGuide = isShortOrReel
+          ? 'Very short, crisp Shorts description (15-35 words max, 1-2 short lines)'
+          : 'Clear YouTube description (90-140 words)';
+
         const prompt = `You are a bilingual (Bengali + English) social media growth strategist for Facebook Pages, Instagram Reels, and YouTube Channels.
 
 VIDEO TITLE: ${target.title}
 CHANNEL / CATEGORY: ${target.channelHint || 'Storytelling'}
 ASPECT RATIO: ${target.aspectRatio}
 DURATION: ${target.durationSeconds}s
+FORMAT: ${isShortOrReel ? 'SHORT REEL / YOUTUBE SHORTS (keep descriptions super short & crisp)' : 'LONG-FORM VIDEO'}
 CONTENT / TRANSCRIPT:
 """
 ${String(target.transcriptOrTopic || target.title).slice(0, 2500)}
@@ -443,16 +471,16 @@ ${String(target.transcriptOrTopic || target.title).slice(0, 2500)}
 
 Generate tailored metadata for ALL THREE platforms in the video's primary language (Bengali if Bengali content, otherwise English):
 1. "facebook":
-   - "title": Short catchy hook title (max 80 chars)
-   - "description": Engaging story/video caption (~100-170 words) with an interactive question CTA for comments/shares
-   - "hashtags": Array of 5 to 8 clean hashtags (with #)
+   - "title": Short catchy hook title (max 70 chars)
+   - "description": ${fbDescGuide}
+   - "hashtags": Array of 3 to 5 clean hashtags ONLY (MAXIMUM 5 hashtags, with #)
 2. "instagram":
-   - "caption": Punchy, scroll-stopping Reel caption (~60-120 words) with an engaging comment hook
-   - "hashtags": Array of 6 to 10 relevant Instagram Reels hashtags (with #)
+   - "caption": ${igDescGuide}
+   - "hashtags": Array of 3 to 5 clean Instagram Reels hashtags ONLY (MAXIMUM 5 hashtags, with #)
 3. "youtube":
-   - "title": High-CTR YouTube SEO title (max 90 chars)
-   - "description": Clear YouTube description (~120-180 words)
-   - "hashtags": Array of 5 to 8 relevant hashtags (with #)
+   - "title": High-CTR YouTube SEO title (max 85 chars)
+   - "description": ${ytDescGuide}
+   - "hashtags": Array of 3 to 5 clean hashtags ONLY (MAXIMUM 5 hashtags, with #${isShortOrReel ? '; include #Shorts as one of them' : ''})
    - "tags": Comma-separated YouTube keyword tags string (no # symbols, 8-12 tags)
 
 Return ONLY valid JSON:
@@ -465,25 +493,32 @@ Return ONLY valid JSON:
         const raw = await llm.generateText(prompt);
         const parsed = safeParseJson<any>(raw);
         if (parsed?.facebook && parsed?.youtube) {
-          const fbTags = normalizeHashtagsInput(parsed.facebook.hashtags).slice(0, 8);
-          const igTags = normalizeHashtagsInput(parsed.instagram?.hashtags).slice(0, 10);
-          const ytTags = normalizeHashtagsInput(parsed.youtube.hashtags).slice(0, 8);
+          const fbTags = normalizeHashtagsInput(parsed.facebook.hashtags, 5);
+          const igTags = normalizeHashtagsInput(parsed.instagram?.hashtags, 5);
+          const ytTags = normalizeHashtagsInput(parsed.youtube.hashtags, 5);
+          const clampDesc = (val: any, fb: string) => {
+            const s = String(val || fb).trim();
+            return isShortOrReel ? trimShortDescription(s, 200) : s;
+          };
           return res.json({
             success: true,
             data: {
               facebook: {
                 title: String(parsed.facebook.title || fallback.facebook.title).trim(),
-                description: String(parsed.facebook.description || fallback.facebook.description).trim(),
-                hashtags: fbTags.length > 0 ? fbTags : fallback.facebook.hashtags,
+                description: clampDesc(parsed.facebook.description, fallback.facebook.description),
+                hashtags: fbTags.length > 0 ? fbTags : fallback.facebook.hashtags.slice(0, 5),
               },
               instagram: {
-                caption: String(parsed.instagram?.caption || parsed.facebook.description || fallback.instagram.caption).trim(),
-                hashtags: igTags.length > 0 ? igTags : fallback.instagram.hashtags,
+                caption: clampDesc(
+                  parsed.instagram?.caption || parsed.facebook.description,
+                  fallback.instagram.caption
+                ),
+                hashtags: igTags.length > 0 ? igTags : fallback.instagram.hashtags.slice(0, 5),
               },
               youtube: {
                 title: String(parsed.youtube.title || fallback.youtube.title).trim().slice(0, 98),
-                description: String(parsed.youtube.description || fallback.youtube.description).trim(),
-                hashtags: ytTags.length > 0 ? ytTags : fallback.youtube.hashtags,
+                description: clampDesc(parsed.youtube.description, fallback.youtube.description),
+                hashtags: ytTags.length > 0 ? ytTags : fallback.youtube.hashtags.slice(0, 5),
                 tags: String(parsed.youtube.tags || fallback.youtube.tags).trim(),
               },
             },
@@ -676,11 +711,19 @@ router.post('/publish', async (req: Request, res: Response, next: NextFunction) 
       const ytTask = async () => {
         if (!ytEnabled || !ytAccount) return undefined;
         try {
-          const ytHashtags = normalizeHashtagsInput(
+          const isShortEligible = target.aspectRatio === '9:16' && target.durationSeconds > 0 && target.durationSeconds <= 180;
+          const rawYtHashtags = normalizeHashtagsInput(
             youtube.customHashtags !== undefined && youtube.customHashtags.trim()
               ? youtube.customHashtags
-              : target.defaults.youtube.hashtags
+              : target.defaults.youtube.hashtags,
+            5
           );
+          const ytHashtags =
+            youtube.autoTagShorts !== false &&
+            isShortEligible &&
+            !rawYtHashtags.some((h) => h.toLowerCase() === '#shorts')
+              ? [...rawYtHashtags.slice(0, 4), '#Shorts']
+              : rawYtHashtags;
           let ytTitle =
             !isBatch && youtube.customTitle?.trim()
               ? youtube.customTitle.trim()
@@ -691,13 +734,9 @@ router.post('/publish', async (req: Request, res: Response, next: NextFunction) 
               : target.defaults.youtube.description;
           let ytDesc = buildCombinedDescription(ytDescBase, ytHashtags);
 
-          const isShortEligible = target.aspectRatio === '9:16' && target.durationSeconds > 0 && target.durationSeconds <= 180;
           if (youtube.autoTagShorts !== false && isShortEligible) {
             if (!ytTitle.toLowerCase().includes('#shorts')) {
               ytTitle = `${ytTitle.slice(0, 90)} #Shorts`.trim();
-            }
-            if (!ytDesc.toLowerCase().includes('#shorts')) {
-              ytDesc = `${ytDesc}\n#Shorts`;
             }
           }
 
@@ -714,6 +753,9 @@ router.post('/publish', async (req: Request, res: Response, next: NextFunction) 
           const thumbDisk = resolveFileOnDisk(youtube.customThumbnailUrl || target.thumbnailUrl);
 
           const uploadSubs = youtube.uploadSubtitles !== false;
+          const madeForKids = Boolean(youtube.madeForKids);
+          const containsSyntheticMedia = Boolean(youtube.containsSyntheticMedia);
+          const hasPaidProductPlacement = Boolean(youtube.hasPaidProductPlacement);
 
           if (target.source === 'project') {
             const pub = await publishingAgent.publishVideo({
@@ -724,6 +766,9 @@ router.post('/publish', async (req: Request, res: Response, next: NextFunction) 
               tags: tagList.join(', '),
               categoryId,
               privacyStatus: (youtube.privacyStatus || 'PRIVATE') as 'PRIVATE' | 'UNLISTED' | 'PUBLIC',
+              madeForKids,
+              containsSyntheticMedia,
+              hasPaidProductPlacement,
               uploadSubtitles: uploadSubs,
               userApproved: true,
             });
@@ -758,6 +803,9 @@ router.post('/publish', async (req: Request, res: Response, next: NextFunction) 
             tags: tagList,
             categoryId,
             privacyStatus: privacy,
+            madeForKids,
+            containsSyntheticMedia,
+            hasPaidProductPlacement,
             thumbnailPath: thumbDisk,
             ...(srtInfo
               ? {

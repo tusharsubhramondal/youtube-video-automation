@@ -66,6 +66,9 @@ export const publishingAgent = {
     tags?: string;
     categoryId?: string;
     privacyStatus: 'PRIVATE' | 'UNLISTED' | 'PUBLIC';
+    madeForKids?: boolean;
+    containsSyntheticMedia?: boolean;
+    hasPaidProductPlacement?: boolean;
     uploadSubtitles?: boolean;
     userApproved: boolean; // MANDATORY!
   }) {
@@ -207,6 +210,9 @@ export const publishingAgent = {
         tags: tagList,
         categoryId: params.categoryId || '22',
         privacyStatus: params.privacyStatus.toLowerCase() as any,
+        madeForKids: Boolean(params.madeForKids),
+        containsSyntheticMedia: Boolean(params.containsSyntheticMedia),
+        hasPaidProductPlacement: Boolean(params.hasPaidProductPlacement),
         thumbnailPath: resolvedThumbPath,
         subtitlePath: resolvedSrtPath,
         subtitleLanguage: langInfo.code,

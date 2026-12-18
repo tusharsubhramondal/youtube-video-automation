@@ -14,35 +14,46 @@ const storage = multer.diskStorage({
   },
 });
 
+const allowedMimes = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
+  'audio/mp3',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/aac',
+  'audio/flac',
+];
+
+const fileFilter: multer.Options['fileFilter'] = (_req, file, cb) => {
+  if (allowedMimes.includes(file.mimetype)) {
+    cb(null, true);
+  } else {
+    cb(new Error(`Unsupported file type: ${file.mimetype}`));
+  }
+};
+
 export const upload = multer({
   storage,
   limits: {
-    fileSize: 100 * 1024 * 1024, // 100MB limit for video/audio clips
+    fileSize: 100 * 1024 * 1024, // 100MB limit for images/audio clips
   },
-  fileFilter: (req, file, cb) => {
-    const allowedMimes = [
-      'image/jpeg',
-      'image/png',
-      'image/webp',
-      'image/gif',
-      'video/mp4',
-      'video/webm',
-      'video/quicktime',
-      'audio/mpeg',
-      'audio/wav',
-      'audio/x-wav',
-      'audio/wave',
-      'audio/mp3',
-      'audio/ogg',
-      'audio/mp4',
-      'audio/x-m4a',
-      'audio/aac',
-      'audio/flac',
-    ];
-    if (allowedMimes.includes(file.mimetype)) {
-      cb(null, true);
-    } else {
-      cb(new Error(`Unsupported file type: ${file.mimetype}`));
-    }
+  fileFilter,
+});
+
+export const videoUpload = multer({
+  storage,
+  limits: {
+    fileSize: 2 * 1024 * 1024 * 1024, // 2GB limit for full-length custom video imports
   },
+  fileFilter,
 });
