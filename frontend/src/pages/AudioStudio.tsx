@@ -17,6 +17,9 @@ import {
   Music,
   Clock,
   AlertTriangle,
+  Layers,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import {
   audioStudioService,
@@ -53,10 +56,24 @@ function parseTimeInput(raw: string): number | null {
 
 export const AudioStudio: React.FC = () => {
   const navigate = useNavigate();
+  const [studioMode, setStudioMode] = useState<'cut' | 'merge'>('cut');
   const [history, setHistory] = useState<AudioStudioItem[]>([]);
   const [activeAudio, setActiveAudio] = useState<AudioStudioItem | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Merge queue state
+  type MergeQueueEntry =
+    | { uid: string; type: 'upload'; file: File; title: string; sizeBytes: number }
+    | { uid: string; type: 'history'; item: AudioStudioItem; title: string; sizeBytes: number };
+  const [mergeQueue, setMergeQueue] = useState<MergeQueueEntry[]>([]);
+  const mergeFilesInputRef = useRef<HTMLInputElement | null>(null);
+  const [mergeTitle, setMergeTitle] = useState('');
+  const [mergeGapSec, setMergeGapSec] = useState<number>(0.5);
+  const [mergeNormalize, setMergeNormalize] = useState<boolean>(true);
+  const [mergeOutputFormat, setMergeOutputFormat] = useState<'wav' | 'mp3'>('wav');
+  const [isMerging, setIsMerging] = useState<boolean>(false);
+  const [mergeSuccessMsg, setMergeSuccessMsg] = useState<string | null>(null);
 
   // Audio player state
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -136,6 +153,97 @@ export const AudioStudio: React.FC = () => {
     } finally {
       setIsUploading(false);
       e.target.value = '';
+    }
+  };
+
+  const handleAddMergeFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const added: MergeQueueEntry[] = Array.from(fileList).map((file, idx) => ({
+      uid: `u_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+      type: 'upload',
+      file,
+      title: file.name,
+      sizeBytes: file.size,
+    }));
+    setMergeQueue((prev) => [...prev, ...added]);
+    setMergeSuccessMsg(null);
+    e.target.value = '';
+  };
+
+  const handleAddHistoryToMerge = (item: AudioStudioItem) => {
+    setMergeQueue((prev) => [
+      ...prev,
+      {
+        uid: `h_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: 'history',
+        item,
+        title: item.title,
+        sizeBytes: item.fileSizeBytes,
+      },
+    ]);
+    setMergeSuccessMsg(null);
+    setStudioMode('merge');
+  };
+
+  const moveMergeItem = (index: number, dir: -1 | 1) => {
+    const nextIdx = index + dir;
+    if (nextIdx < 0 || nextIdx >= mergeQueue.length) return;
+    setMergeQueue((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(nextIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  const sortMergeByName = () => {
+    setMergeQueue((prev) =>
+      [...prev].sort((a, b) =>
+        a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })
+      )
+    );
+  };
+
+  const handleMergeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (mergeQueue.length < 2 || isMerging) return;
+
+    setIsMerging(true);
+    setErrorMsg(null);
+    setMergeSuccessMsg(null);
+
+    try {
+      const fd = new FormData();
+      const orderSpec: Array<{ type: 'upload' | 'history'; fileIndex?: number; id?: string }> = [];
+      let uploadIdx = 0;
+
+      for (const entry of mergeQueue) {
+        if (entry.type === 'upload') {
+          fd.append('audios', entry.file);
+          orderSpec.push({ type: 'upload', fileIndex: uploadIdx });
+          uploadIdx++;
+        } else {
+          orderSpec.push({ type: 'history', id: entry.item.id });
+        }
+      }
+
+      fd.append('orderJson', JSON.stringify(orderSpec));
+      if (mergeTitle.trim()) fd.append('title', mergeTitle.trim());
+      fd.append('gapSeconds', String(mergeGapSec));
+      fd.append('normalizeVolume', String(mergeNormalize));
+      fd.append('outputFormat', mergeOutputFormat);
+
+      const mergedItem = await audioStudioService.merge(fd);
+      setHistory((prev) => [mergedItem, ...prev.filter((i) => i.id !== mergedItem.id)]);
+      setActiveAudio(mergedItem);
+      setMergeSuccessMsg(
+        `Merged ${mergeQueue.length} clips into "${mergedItem.title}" (${formatMmSs(mergedItem.durationSeconds)})!`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to merge audio clips');
+    } finally {
+      setIsMerging(false);
     }
   };
 
@@ -321,7 +429,34 @@ export const AudioStudio: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex rounded-xl bg-slate-900 p-1 border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setStudioMode('cut')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                studioMode === 'cut'
+                  ? 'bg-brand-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              Cut &amp; Transcribe
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioMode('merge')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                studioMode === 'merge'
+                  ? 'bg-brand-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Merge / Join Audios
+            </button>
+          </div>
+
           <input
             ref={fileInputRef}
             type="file"
@@ -374,7 +509,9 @@ export const AudioStudio: React.FC = () => {
                   return (
                     <div
                       key={item.id}
-                      onClick={() => setActiveAudio(item)}
+                      onClick={() => {
+                        setActiveAudio(item);
+                      }}
                       className={`p-2.5 rounded-xl border cursor-pointer transition-all ${
                         selected
                           ? 'bg-brand-950/30 border-brand-500 ring-1 ring-brand-500/40'
@@ -385,8 +522,17 @@ export const AudioStudio: React.FC = () => {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-xs font-semibold text-white truncate">{item.title}</span>
-                            <Badge variant={item.kind === 'cut' ? 'info' : 'default'} size="sm">
-                              {item.kind === 'cut' ? 'Cut Clip' : 'Full'}
+                            <Badge
+                              variant={
+                                item.kind === 'merged'
+                                  ? 'success'
+                                  : item.kind === 'cut'
+                                    ? 'info'
+                                    : 'default'
+                              }
+                              size="sm"
+                            >
+                              {item.kind === 'merged' ? 'Merged' : item.kind === 'cut' ? 'Cut Clip' : 'Full'}
                             </Badge>
                           </div>
                           <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono mt-1">
@@ -398,6 +544,17 @@ export const AudioStudio: React.FC = () => {
                           </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleAddHistoryToMerge(item);
+                            }}
+                            className="px-1.5 py-1 rounded-md bg-slate-900 hover:bg-brand-950/60 text-[10px] font-medium text-brand-300 border border-slate-800"
+                            title="Add to Merge Queue"
+                          >
+                            +Merge
+                          </button>
                           <a
                             href={item.url}
                             download={item.filename}
@@ -428,9 +585,208 @@ export const AudioStudio: React.FC = () => {
           </Card>
         </div>
 
-        {/* Right: Cutter + Free Timestamped Transcript */}
+        {/* Right: Merge Queue OR Cutter + Free Timestamped Transcript */}
         <div className="lg:col-span-8 space-y-6">
-          {!activeAudio ? (
+          {studioMode === 'merge' ? (
+            <Card className="space-y-4">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-brand-400" />
+                  <h2 className="text-sm font-semibold text-white">
+                    Join / Merge Multiple Google AI Speech Clips ({mergeQueue.length})
+                  </h2>
+                </div>
+                <div className="flex items-center gap-2">
+                  {mergeQueue.length > 1 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={sortMergeByName}
+                    >
+                      Sort 1→9
+                    </Button>
+                  )}
+                  {mergeQueue.length > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setMergeQueue([])}
+                      className="text-rose-400 hover:bg-rose-500/10"
+                    >
+                      Clear
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <input
+                ref={mergeFilesInputRef}
+                type="file"
+                multiple
+                accept="audio/*"
+                onChange={handleAddMergeFiles}
+                className="hidden"
+              />
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => mergeFilesInputRef.current?.click()}
+                  icon={<Upload className="w-3.5 h-3.5" />}
+                >
+                  Select Multiple `.wav` / `.mp3` Files
+                </Button>
+                <span className="text-xs text-slate-400">
+                  or click <strong className="text-brand-300">+Merge</strong> on any saved audio on the left
+                </span>
+              </div>
+
+              {mergeQueue.length === 0 ? (
+                <div className="py-10 rounded-xl border border-dashed border-slate-800 bg-slate-950/60 text-center space-y-2">
+                  <Layers className="w-8 h-8 text-slate-600 mx-auto" />
+                  <p className="text-sm font-medium text-slate-300">No clips in merge queue yet</p>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    Select Scene 1, Scene 2, Scene 3... audio files from Google AI Speech, reorder with ↑ / ↓, set your pause gap, and join into 1 final audio file.
+                  </p>
+                </div>
+              ) : (
+                <form onSubmit={handleMergeSubmit} className="space-y-4">
+                  <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                    {mergeQueue.map((entry, idx) => (
+                      <div
+                        key={entry.uid}
+                        className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-950 border border-slate-800"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <span className="text-xs font-mono px-2 py-0.5 rounded bg-brand-500/20 text-brand-300 border border-brand-500/30 shrink-0">
+                            #{idx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-medium text-white truncate">{entry.title}</p>
+                            <p className="text-[10px] text-slate-500 font-mono">
+                              {entry.type === 'upload' ? 'Uploaded File' : 'Saved Studio Audio'} •{' '}
+                              {(entry.sizeBytes / 1024).toFixed(0)} KB
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveMergeItem(idx, -1)}
+                            className="p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 disabled:opacity-30"
+                            title="Move Up"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === mergeQueue.length - 1}
+                            onClick={() => moveMergeItem(idx, 1)}
+                            className="p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 disabled:opacity-30"
+                            title="Move Down"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMergeQueue((prev) => prev.filter((it) => it.uid !== entry.uid))}
+                            className="p-1.5 rounded-md bg-slate-900 hover:bg-rose-950/60 text-slate-400 hover:text-rose-400 border border-slate-800"
+                            title="Remove"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end pt-1">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Final Title</label>
+                      <input
+                        type="text"
+                        value={mergeTitle}
+                        onChange={(e) => setMergeTitle(e.target.value)}
+                        placeholder="Sonar Padma Full Audio"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Pause Gap Between Clips
+                      </label>
+                      <select
+                        value={mergeGapSec}
+                        onChange={(e) => setMergeGapSec(Number(e.target.value))}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
+                      >
+                        <option value={0}>0.0s (No Gap)</option>
+                        <option value={0.4}>0.4s (Quick)</option>
+                        <option value={0.5}>0.5s (Natural Story Pause)</option>
+                        <option value={0.8}>0.8s (Scene Break)</option>
+                        <option value={1.2}>1.2s (Dramatic Break)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Output Format</label>
+                      <select
+                        value={mergeOutputFormat}
+                        onChange={(e) => setMergeOutputFormat(e.target.value as 'wav' | 'mp3')}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
+                      >
+                        <option value="wav">WAV (Lossless)</option>
+                        <option value="mp3">MP3 (Smaller Size)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mergeNormalize}
+                      onChange={(e) => setMergeNormalize(e.target.checked)}
+                      className="accent-brand-500"
+                    />
+                    Auto-normalize volume across all speakers (`loudnorm` — recommended for multi-character clips)
+                  </label>
+
+                  {mergeSuccessMsg && (
+                    <div className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/40 text-xs text-emerald-200 flex items-center justify-between gap-2 flex-wrap">
+                      <span>{mergeSuccessMsg}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setStudioMode('cut')}
+                        icon={<ArrowRight className="w-3.5 h-3.5" />}
+                      >
+                        Open &amp; Extract Timestamps
+                      </Button>
+                    </div>
+                  )}
+
+                  <Button
+                    type="submit"
+                    size="lg"
+                    className="w-full"
+                    isLoading={isMerging}
+                    disabled={mergeQueue.length < 2}
+                    icon={<Layers className="w-4 h-4" />}
+                  >
+                    {isMerging
+                      ? `Merging ${mergeQueue.length} Clips via FFmpeg...`
+                      : `Merge ${mergeQueue.length} Clips & Save Final Audio`}
+                  </Button>
+                </form>
+              )}
+            </Card>
+          ) : !activeAudio ? (
             <Card className="py-16 text-center space-y-3">
               <Scissors className="w-10 h-10 text-slate-600 mx-auto" />
               <p className="text-sm font-medium text-slate-300">Select or upload an audio file to begin</p>

@@ -19,8 +19,11 @@ import {
   CheckCircle2,
   XCircle,
   Loader2,
+  Upload,
+  ShieldCheck,
+  Move,
 } from 'lucide-react';
-import { imageGeneratorService, StudioGeneratedImage } from '../services/api';
+import { imageGeneratorService, StudioGeneratedImage, StudioLogoPreset } from '../services/api';
 import { Button } from '../components/common/Button';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
@@ -106,7 +109,7 @@ function computeEvenPreviewSize(rw: number, rh: number): { width: number; height
 }
 
 export const ImageGenerator: React.FC = () => {
-  const [mode, setMode] = useState<'single' | 'batch'>('single');
+  const [mode, setMode] = useState<'single' | 'batch' | 'brand'>('single');
   const [prompt, setPrompt] = useState('');
   const [batchRawText, setBatchRawText] = useState('');
   const [batchSplitMode, setBatchSplitMode] = useState<'line' | 'blankline'>('line');
@@ -114,6 +117,40 @@ export const ImageGenerator: React.FC = () => {
   const [batchItems, setBatchItems] = useState<BatchPromptItem[]>([]);
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const stopBatchRef = useRef(false);
+
+  // Brand & Clean Thumbnail state
+  const [logoPresets, setLogoPresets] = useState<StudioLogoPreset[]>([]);
+  const [brandFile, setBrandFile] = useState<File | null>(null);
+  const [brandFilePreviewUrl, setBrandFilePreviewUrl] = useState<string>('');
+  const [brandSourceId, setBrandSourceId] = useState<string>('');
+  const [brandSourceUrl, setBrandSourceUrl] = useState<string>('');
+  const [brandSourceLabel, setBrandSourceLabel] = useState<string>('');
+  const [stripMetadata, setStripMetadata] = useState<boolean>(true);
+  const [logoPreset, setLogoPreset] = useState<string>('fisfisbangla');
+  const [customLogoFile, setCustomLogoFile] = useState<File | null>(null);
+  const [customLogoPreviewUrl, setCustomLogoPreviewUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem('imageStudio_customLogoDataUrl') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [customLogoName, setCustomLogoName] = useState<string>(() => {
+    try {
+      return localStorage.getItem('imageStudio_customLogoName') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [logoXPercent, setLogoXPercent] = useState<number>(85);
+  const [logoYPercent, setLogoYPercent] = useState<number>(86);
+  const [logoSizePercent, setLogoSizePercent] = useState<number>(18);
+  const [logoShape, setLogoShape] = useState<'original' | 'rounded' | 'circle'>('rounded');
+  const [logoOpacity, setLogoOpacity] = useState<number>(1);
+  const [brandOutputFormat, setBrandOutputFormat] = useState<'png' | 'jpg'>('png');
+  const [isBranding, setIsBranding] = useState<boolean>(false);
+  const [isDraggingLogo, setIsDraggingLogo] = useState<boolean>(false);
+  const brandCanvasRef = useRef<HTMLDivElement | null>(null);
 
   const [selectedRatio, setSelectedRatio] = useState<string>('16:9');
   const [customMode, setCustomMode] = useState<'ratio' | 'pixels'>('ratio');
@@ -137,17 +174,136 @@ export const ImageGenerator: React.FC = () => {
 
   const loadInitialData = async () => {
     try {
-      const [status, items] = await Promise.all([
+      const [status, items, presets] = await Promise.all([
         imageGeneratorService.getStatus(),
         imageGeneratorService.getHistory(),
+        imageGeneratorService.getLogoPresets().catch(() => []),
       ]);
       setIsConfigured(status.isConfigured);
       setHistory(items);
+      setLogoPresets(presets);
+      if (presets.length > 0 && !presets.some((p) => p.id === logoPreset)) {
+        setLogoPreset(presets[0].id);
+      }
       if (items.length > 0) {
         setActiveImage(items[0]);
       }
     } catch (err) {
       console.error('Failed to initialize Image Generator Studio:', err);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (brandFilePreviewUrl) URL.revokeObjectURL(brandFilePreviewUrl);
+    };
+  }, [brandFilePreviewUrl]);
+
+  const handleSelectBrandFile = (file?: File | null) => {
+    if (!file) return;
+    if (brandFilePreviewUrl) URL.revokeObjectURL(brandFilePreviewUrl);
+    setBrandFile(file);
+    setBrandFilePreviewUrl(URL.createObjectURL(file));
+    setBrandSourceId('');
+    setBrandSourceUrl('');
+    setBrandSourceLabel(file.name);
+  };
+
+  const handleUseStudioImageForBrand = (item: StudioGeneratedImage) => {
+    if (brandFilePreviewUrl) URL.revokeObjectURL(brandFilePreviewUrl);
+    setBrandFile(null);
+    setBrandFilePreviewUrl('');
+    setBrandSourceId(item.id);
+    setBrandSourceUrl(item.url);
+    setBrandSourceLabel(item.rawPrompt || item.filename);
+    setMode('brand');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSelectCustomLogoFile = (file?: File | null) => {
+    if (!file) return;
+    setCustomLogoFile(file);
+    setCustomLogoName(file.name);
+    setLogoPreset('custom');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      setCustomLogoPreviewUrl(dataUrl);
+      try {
+        if (dataUrl.length < 1_500_000) {
+          localStorage.setItem('imageStudio_customLogoDataUrl', dataUrl);
+          localStorage.setItem('imageStudio_customLogoName', file.name);
+        }
+      } catch {}
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const updateLogoPositionFromPointer = (clientX: number, clientY: number) => {
+    const el = brandCanvasRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const pctX = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    const pctY = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
+    setLogoXPercent(Math.round(pctX));
+    setLogoYPercent(Math.round(pctY));
+  };
+
+  const activeBrandBaseUrl = brandFilePreviewUrl || brandSourceUrl;
+  const activeLogoPreviewUrl =
+    logoPreset === 'none'
+      ? ''
+      : logoPreset === 'custom'
+        ? customLogoPreviewUrl
+        : logoPresets.find((p) => p.id === logoPreset)?.url || '';
+
+  const handleBrandThumbnailSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isBranding) return;
+    if (!brandFile && !brandSourceId) {
+      setErrorMsg('Please upload an AI thumbnail image or pick one from your studio gallery.');
+      return;
+    }
+
+    setIsBranding(true);
+    setErrorMsg(null);
+    try {
+      const fd = new FormData();
+      if (brandFile) {
+        fd.append('image', brandFile);
+      } else {
+        fd.append('sourceImageId', brandSourceId);
+      }
+      fd.append('stripMetadata', String(stripMetadata));
+      fd.append('logoPreset', logoPreset);
+      fd.append('logoXPercent', String(logoXPercent));
+      fd.append('logoYPercent', String(logoYPercent));
+      fd.append('logoSizePercent', String(logoSizePercent));
+      fd.append('logoShape', logoShape);
+      fd.append('logoOpacity', String(logoOpacity));
+      fd.append('outputFormat', brandOutputFormat);
+
+      if (logoPreset === 'custom') {
+        if (customLogoFile) {
+          fd.append('logo', customLogoFile);
+        } else if (customLogoPreviewUrl) {
+          const blob = await fetch(customLogoPreviewUrl).then((r) => r.blob());
+          fd.append('logo', blob, customLogoName || 'custom-logo.png');
+        } else {
+          setErrorMsg('Please upload a custom channel logo file first.');
+          setIsBranding(false);
+          return;
+        }
+      }
+
+      const result = await imageGeneratorService.brandThumbnail(fd);
+      setActiveImage(result);
+      setHistory((prev) => [result, ...prev.filter((item) => item.id !== result.id)]);
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to clean & brand thumbnail');
+    } finally {
+      setIsBranding(false);
     }
   };
 
@@ -387,6 +543,18 @@ export const ImageGenerator: React.FC = () => {
               <Layers className="w-3.5 h-3.5" />
               Batch Queue
             </button>
+            <button
+              type="button"
+              onClick={() => setMode('brand')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                mode === 'brand'
+                  ? 'bg-brand-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Logo &amp; Clean
+            </button>
           </div>
 
           <Badge variant={isConfigured ? 'success' : 'warning'}>
@@ -419,7 +587,278 @@ export const ImageGenerator: React.FC = () => {
 
       {/* Main Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Prompt & Dynamic Ratio Controls */}
+        {/* Left: Prompt & Dynamic Ratio Controls OR Logo & Metadata Cleaner */}
+        {mode === 'brand' ? (
+          <form onSubmit={handleBrandThumbnailSubmit} className="lg:col-span-5 space-y-5">
+            <Card className="space-y-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
+                    1. Upload AI Thumbnail *
+                  </label>
+                  {activeImage && (
+                    <button
+                      type="button"
+                      onClick={() => handleUseStudioImageForBrand(activeImage)}
+                      className="text-[11px] font-medium text-brand-400 hover:text-brand-300"
+                    >
+                      Use Active Output
+                    </button>
+                  )}
+                </div>
+
+                <label className="flex flex-col items-center justify-center gap-1.5 border border-dashed border-slate-700 hover:border-brand-500/60 rounded-xl p-4 bg-slate-950/80 cursor-pointer transition-colors text-center">
+                  <Upload className="w-5 h-5 text-brand-400" />
+                  <span className="text-xs font-medium text-slate-200 truncate max-w-full">
+                    {brandSourceLabel || 'Click to upload any AI thumbnail (PNG, JPG, WEBP)'}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Works with Gemini, Flow, Midjourney, ChatGPT, or Canva images
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => handleSelectBrandFile(e.target.files?.[0] || null)}
+                  />
+                </label>
+              </div>
+
+              <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-emerald-950/20 border border-emerald-500/30 cursor-pointer">
+                <div className="flex items-center gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <div>
+                    <p className="text-xs font-semibold text-emerald-200">Erase EXIF &amp; AI Metadata</p>
+                    <p className="text-[10px] text-emerald-300/70">
+                      Re-encodes via FFmpeg (`-map_metadata -1`) to strip generator signatures
+                    </p>
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={stripMetadata}
+                  onChange={(e) => setStripMetadata(e.target.checked)}
+                  className="accent-emerald-500 w-4 h-4"
+                />
+              </label>
+
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-200 uppercase tracking-wider block">
+                  2. Channel Logo
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setLogoPreset('none')}
+                    className={`px-2.5 py-2 rounded-lg text-xs font-medium border text-left transition-all ${
+                      logoPreset === 'none'
+                        ? 'bg-brand-600/20 border-brand-500 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Clean Metadata Only
+                  </button>
+                  {logoPresets.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setLogoPreset(preset.id)}
+                      className={`px-2.5 py-2 rounded-lg text-xs font-medium border text-left transition-all truncate ${
+                        logoPreset === preset.id
+                          ? 'bg-brand-600/20 border-brand-500 text-white'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setLogoPreset('custom')}
+                    className={`px-2.5 py-2 rounded-lg text-xs font-medium border text-left transition-all ${
+                      logoPreset === 'custom'
+                        ? 'bg-brand-600/20 border-brand-500 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    + Custom Logo Upload
+                  </button>
+                </div>
+
+                {logoPreset === 'custom' && (
+                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-950 border border-slate-700 hover:border-brand-500/60 cursor-pointer">
+                    <span className="text-xs text-slate-300 truncate">
+                      {customLogoName || 'Choose custom logo (.png / .jpg)...'}
+                    </span>
+                    <span className="text-[11px] font-semibold text-brand-400 shrink-0">Browse</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => handleSelectCustomLogoFile(e.target.files?.[0] || null)}
+                    />
+                  </label>
+                )}
+              </div>
+
+              {logoPreset !== 'none' && (
+                <div className="space-y-3 pt-1 border-t border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
+                      <Move className="w-3.5 h-3.5 text-brand-400" />
+                      3. Position &amp; Style
+                    </label>
+                    <span className="text-[10px] text-slate-400">Drag logo on preview →</span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[
+                      { label: 'Top-Left', x: 14, y: 12 },
+                      { label: 'Top-Center', x: 50, y: 10 },
+                      { label: 'Top-Right', x: 86, y: 12 },
+                      { label: 'Bottom-Left', x: 14, y: 88 },
+                      { label: 'Bottom-Center', x: 50, y: 90 },
+                      { label: 'Bottom-Right', x: 86, y: 88 },
+                    ].map((snap) => (
+                      <button
+                        key={snap.label}
+                        type="button"
+                        onClick={() => {
+                          setLogoXPercent(snap.x);
+                          setLogoYPercent(snap.y);
+                        }}
+                        className="px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300"
+                      >
+                        {snap.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                        <span>X Position</span>
+                        <span className="font-mono text-white">{logoXPercent}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={logoXPercent}
+                        onChange={(e) => setLogoXPercent(Number(e.target.value))}
+                        className="w-full accent-brand-500"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                        <span>Y Position</span>
+                        <span className="font-mono text-white">{logoYPercent}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={logoYPercent}
+                        onChange={(e) => setLogoYPercent(Number(e.target.value))}
+                        className="w-full accent-brand-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                        <span>Logo Size</span>
+                        <span className="font-mono text-white">{logoSizePercent}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={6}
+                        max={45}
+                        value={logoSizePercent}
+                        onChange={(e) => setLogoSizePercent(Number(e.target.value))}
+                        className="w-full accent-brand-500"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                        <span>Opacity</span>
+                        <span className="font-mono text-white">{Math.round(logoOpacity * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={1}
+                        step={0.05}
+                        value={logoOpacity}
+                        onChange={(e) => setLogoOpacity(Number(e.target.value))}
+                        className="w-full accent-brand-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'original', label: 'Original' },
+                        { id: 'rounded', label: 'Rounded' },
+                        { id: 'circle', label: 'Circle' },
+                      ] as const
+                    ).map((sp) => (
+                      <button
+                        key={sp.id}
+                        type="button"
+                        onClick={() => setLogoShape(sp.id)}
+                        className={`py-1.5 rounded-lg text-xs font-medium border ${
+                          logoShape === sp.id
+                            ? 'bg-brand-600/20 border-brand-500 text-white'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {sp.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <span className="text-xs text-slate-400">Output Format</span>
+                <div className="flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
+                  {(['png', 'jpg'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => setBrandOutputFormat(fmt)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-semibold uppercase ${
+                        brandOutputFormat === fmt ? 'bg-brand-600 text-white' : 'text-slate-400'
+                      }`}
+                    >
+                      {fmt === 'jpg' ? 'JPG (<2MB)' : 'PNG'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {errorMsg && (
+                <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/40 text-xs text-rose-200">
+                  {errorMsg}
+                </div>
+              )}
+
+              <Button
+                type="submit"
+                size="lg"
+                className="w-full"
+                isLoading={isBranding}
+                disabled={!activeBrandBaseUrl}
+                icon={<ShieldCheck className="w-4 h-4" />}
+              >
+                {isBranding ? 'Processing Thumbnail...' : 'Clean Metadata & Apply Logo'}
+              </Button>
+            </Card>
+          </form>
+        ) : (
         <form onSubmit={handleGenerate} className="lg:col-span-5 space-y-5">
           <Card className="space-y-4">
             {mode === 'single' ? (
@@ -761,9 +1200,84 @@ export const ImageGenerator: React.FC = () => {
             )}
           </Card>
         </form>
+        )}
 
         {/* Right: Live Output Preview & Batch Progress */}
         <div className="lg:col-span-7 space-y-5">
+          {mode === 'brand' && (
+            <Card className="space-y-3 border-brand-500/40">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2.5 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <Move className="w-4 h-4 text-brand-400" />
+                  <h2 className="text-sm font-semibold text-white">
+                    Interactive Logo Placement Preview
+                  </h2>
+                </div>
+                {logoPreset !== 'none' && activeLogoPreviewUrl && (
+                  <Badge variant="info" size="sm">
+                    X: {logoXPercent}% • Y: {logoYPercent}% • Size: {logoSizePercent}%
+                  </Badge>
+                )}
+              </div>
+
+              <div className="w-full min-h-[260px] rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-center p-3 overflow-hidden">
+                {activeBrandBaseUrl ? (
+                  <div
+                    ref={brandCanvasRef}
+                    onPointerDown={(e) => {
+                      if (logoPreset === 'none' || !activeLogoPreviewUrl) return;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      setIsDraggingLogo(true);
+                      updateLogoPositionFromPointer(e.clientX, e.clientY);
+                    }}
+                    onPointerMove={(e) => {
+                      if (!isDraggingLogo) return;
+                      updateLogoPositionFromPointer(e.clientX, e.clientY);
+                    }}
+                    onPointerUp={() => setIsDraggingLogo(false)}
+                    onPointerCancel={() => setIsDraggingLogo(false)}
+                    className="relative inline-block select-none touch-none max-w-full cursor-crosshair rounded-lg overflow-hidden border border-slate-800"
+                  >
+                    <img
+                      src={activeBrandBaseUrl}
+                      alt="Thumbnail base preview"
+                      draggable={false}
+                      className="max-h-[420px] w-auto h-auto block pointer-events-none"
+                    />
+                    {logoPreset !== 'none' && activeLogoPreviewUrl && (
+                      <img
+                        src={activeLogoPreviewUrl}
+                        alt="Channel logo overlay"
+                        draggable={false}
+                        style={{
+                          left: `${logoXPercent}%`,
+                          top: `${logoYPercent}%`,
+                          width: `${logoSizePercent}%`,
+                          opacity: logoOpacity,
+                          transform: 'translate(-50%, -50%)',
+                        }}
+                        className={`absolute pointer-events-none shadow-lg ring-1 ring-white/40 ${
+                          logoShape === 'circle'
+                            ? 'aspect-square object-cover rounded-full'
+                            : logoShape === 'rounded'
+                              ? 'rounded-xl'
+                              : ''
+                        }`}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-center space-y-2 py-8 max-w-sm">
+                    <Upload className="w-8 h-8 text-slate-600 mx-auto" />
+                    <p className="text-sm font-medium text-slate-300">No thumbnail loaded yet</p>
+                    <p className="text-xs text-slate-500">
+                      Upload an AI thumbnail on the left or click &quot;Use Active Output&quot; / &quot;Brand &amp; Clean Logo&quot; on any gallery image, then drag your logo anywhere on it.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </Card>
+          )}
           {mode === 'batch' && batchItems.length > 0 && (
             <Card className="space-y-3 border-brand-500/40">
               <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2.5 flex-wrap">
@@ -946,6 +1460,14 @@ export const ImageGenerator: React.FC = () => {
                       icon={<RefreshCw className="w-3.5 h-3.5" />}
                     >
                       Reuse Settings
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleUseStudioImageForBrand(activeImage)}
+                      icon={<ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />}
+                    >
+                      Add Logo / Clean
                     </Button>
                   </div>
 

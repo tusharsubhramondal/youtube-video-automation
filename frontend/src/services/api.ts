@@ -292,6 +292,12 @@ export interface StudioGeneratedImage {
   createdAt: string;
 }
 
+export interface StudioLogoPreset {
+  id: string;
+  label: string;
+  url: string;
+}
+
 export const imageGeneratorService = {
   getStatus: async (): Promise<{
     isConfigured: boolean;
@@ -304,6 +310,16 @@ export const imageGeneratorService = {
   },
   getHistory: async (): Promise<StudioGeneratedImage[]> => {
     const res = await api.get('/image-generator/history');
+    return res.data.data;
+  },
+  getLogoPresets: async (): Promise<StudioLogoPreset[]> => {
+    const res = await api.get('/image-generator/logo-presets');
+    return res.data.data;
+  },
+  brandThumbnail: async (formData: FormData): Promise<StudioGeneratedImage> => {
+    const res = await api.post('/image-generator/brand-thumbnail', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
     return res.data.data;
   },
   generateImage: async (payload: {
@@ -503,7 +519,7 @@ export interface AudioSegmentSpec {
 export interface AudioStudioItem {
   id: string;
   title: string;
-  kind: 'source' | 'cut';
+  kind: 'source' | 'cut' | 'merged';
   sourceId?: string;
   format: string;
   filename: string;
@@ -537,6 +553,12 @@ export const audioStudioService = {
     fadeOut?: boolean;
   }): Promise<AudioStudioItem> => {
     const res = await api.post('/audio-studio/cut', payload);
+    return res.data.data;
+  },
+  merge: async (formData: FormData): Promise<AudioStudioItem> => {
+    const res = await api.post('/audio-studio/merge', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
     return res.data.data;
   },
   detectPauses: async (id: string): Promise<AudioStudioItem> => {

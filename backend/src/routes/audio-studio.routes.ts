@@ -28,7 +28,7 @@ export interface AudioSegmentSpec {
 export interface AudioStudioItem {
   id: string;
   title: string;
-  kind: 'source' | 'cut';
+  kind: 'source' | 'cut' | 'merged';
   sourceId?: string;
   format: string;
   filename: string;
@@ -219,6 +219,163 @@ router.post('/upload', upload.single('audio'), async (req: Request, res: Respons
     next(err);
   }
 });
+
+router.post(
+  '/merge',
+  upload.array('audios', 50),
+  async (req: Request, res: Response, next: NextFunction) => {
+    const uploadedFiles = Array.isArray(req.files) ? (req.files as Express.Multer.File[]) : [];
+    const safeRemove = (p?: string) => {
+      if (!p) return;
+      try {
+        if (fs.existsSync(p)) fs.unlinkSync(p);
+      } catch {}
+    };
+
+    try {
+      const {
+        orderJson,
+        sourceIdsJson,
+        title,
+        gapSeconds = '0.5',
+        normalizeVolume = 'true',
+        outputFormat = 'wav',
+      } = req.body || {};
+
+      const history = readAudioHistory();
+      const inputPaths: string[] = [];
+
+      if (orderJson) {
+        let parsedOrder: Array<{ type: 'upload' | 'history'; fileIndex?: number; id?: string }> = [];
+        try {
+          parsedOrder = JSON.parse(String(orderJson));
+        } catch {
+          return res.status(400).json({ success: false, error: 'Invalid audio order payload.' });
+        }
+
+        for (const entry of parsedOrder) {
+          if (entry?.type === 'upload' && typeof entry.fileIndex === 'number') {
+            const f = uploadedFiles[entry.fileIndex];
+            if (f && fs.existsSync(f.path)) {
+              inputPaths.push(f.path);
+            }
+          } else if (entry?.type === 'history' && entry.id) {
+            const found = history.find((h) => h.id === String(entry.id));
+            const local = found?.url ? resolveAssetLocalPath(found.url) : null;
+            if (local && fs.existsSync(local)) {
+              inputPaths.push(local);
+            }
+          }
+        }
+      } else if (sourceIdsJson) {
+        let ids: string[] = [];
+        try {
+          ids = JSON.parse(String(sourceIdsJson));
+        } catch {
+          ids = [];
+        }
+        for (const sid of ids) {
+          const found = history.find((h) => h.id === String(sid));
+          const local = found?.url ? resolveAssetLocalPath(found.url) : null;
+          if (local && fs.existsSync(local)) {
+            inputPaths.push(local);
+          }
+        }
+      } else {
+        for (const f of uploadedFiles) {
+          if (fs.existsSync(f.path)) inputPaths.push(f.path);
+        }
+      }
+
+      if (inputPaths.length < 2) {
+        return res.status(400).json({
+          success: false,
+          error: 'Please select at least 2 audio clips to merge together.',
+        });
+      }
+
+      const gap = Math.max(0, Math.min(3, Number(gapSeconds) || 0));
+      const shouldNormalize = String(normalizeVolume).toLowerCase() !== 'false';
+      const safeExt = String(outputFormat).toLowerCase() === 'mp3' ? 'mp3' : 'wav';
+
+      const mergeId = `merge_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const { dir } = getAudioStudioStorage();
+      const outFilename = `${mergeId}.${safeExt}`;
+      const outPath = path.join(dir, outFilename);
+      const bin = ffmpegPath || 'ffmpeg';
+
+      const args: string[] = ['-y'];
+      inputPaths.forEach((p) => {
+        args.push('-i', p);
+      });
+
+      const filterParts: string[] = [];
+      const concatInputs: string[] = [];
+
+      inputPaths.forEach((_p, idx) => {
+        const label = `c${idx}`;
+        const normFilter = shouldNormalize ? ',loudnorm=I=-16:TP=-1.5:LRA=11' : '';
+        filterParts.push(
+          `[${idx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=mono${normFilter},asetpts=PTS-STARTPTS[${label}]`
+        );
+        concatInputs.push(`[${label}]`);
+
+        if (gap > 0 && idx < inputPaths.length - 1) {
+          const gapLabel = `g${idx}`;
+          filterParts.push(
+            `anullsrc=channel_layout=mono:sample_rate=44100,atrim=duration=${gap.toFixed(3)},asetpts=PTS-STARTPTS[${gapLabel}]`
+          );
+          concatInputs.push(`[${gapLabel}]`);
+        }
+      });
+
+      filterParts.push(`${concatInputs.join('')}concat=n=${concatInputs.length}:v=0:a=1[out]`);
+
+      const encodeArgs =
+        safeExt === 'mp3' ? ['-c:a', 'libmp3lame', '-b:a', '128k'] : ['-c:a', 'pcm_s16le'];
+
+      args.push('-filter_complex', filterParts.join(';'), '-map', '[out]', ...encodeArgs, outPath);
+
+      await new Promise<void>((resolve, reject) => {
+        execFile(bin, args, { timeout: 300000 }, (err, _stdout, stderr) => {
+          if (err) {
+            logger.error('[AudioStudio] FFmpeg merge failed:', stderr || err.message);
+            reject(new Error(`Audio merge failed: ${err.message}`));
+          } else {
+            resolve();
+          }
+        });
+      });
+
+      const stat = fs.statSync(outPath);
+      const durationSeconds = await probeAudioDuration(outPath);
+      const mergeTitle =
+        String(title || '').trim() || `Merged Audio (${inputPaths.length} Clips • ${formatMmSs(durationSeconds)})`;
+
+      const newItem: AudioStudioItem = {
+        id: mergeId,
+        title: mergeTitle,
+        kind: 'merged',
+        format: safeExt,
+        filename: outFilename,
+        url: `/uploads/audio-studio/${outFilename}`,
+        durationSeconds,
+        fileSizeBytes: stat.size,
+        createdAt: new Date().toISOString(),
+      };
+
+      const nextHistory = readAudioHistory();
+      nextHistory.unshift(newItem);
+      writeAudioHistory(nextHistory);
+
+      res.status(201).json({ success: true, data: newItem });
+    } catch (err) {
+      next(err);
+    } finally {
+      uploadedFiles.forEach((f) => safeRemove(f.path));
+    }
+  }
+);
 
 router.post('/cut', async (req: Request, res: Response, next: NextFunction) => {
   try {
