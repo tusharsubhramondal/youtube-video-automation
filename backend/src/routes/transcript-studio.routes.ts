@@ -1109,14 +1109,24 @@ export function stitchTranscriptVideo(params: {
     for (let i = 0; i < imagePaths.length; i++) {
       const clipDur = Math.max(0.7, durations[i]);
       const frameCount = Math.max(1, Math.round(clipDur * fps));
+      const upscaledW = width * 2;
+      const upscaledH = height * 2;
+      const motionVariant = i % 4;
+      const zoompanExpr =
+        motionVariant === 0
+          ? `zoompan=z='1+0.12*(on/${frameCount})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`
+          : motionVariant === 1
+            ? `zoompan=z='1.10':x='(iw-iw/zoom)*(on/${frameCount})':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`
+            : motionVariant === 2
+              ? `zoompan=z='1.12-0.12*(on/${frameCount})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`
+              : `zoompan=z='1.10':x='(iw-iw/zoom)*(1-on/${frameCount})':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`;
+
       const clipFadeFilters: string[] = isOutroScene(i)
         ? [`scale=${width}:${height}`, `fps=${fps}`, 'format=yuv420p', 'setsar=1']
         : [
-            `scale=${width}:${height}:force_original_aspect_ratio=increase`,
-            `crop=${width}:${height}`,
-            i % 2 === 0
-              ? `zoompan=z='1+0.04*(on/${frameCount})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`
-              : `zoompan=z='1.04-0.04*(on/${frameCount})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`,
+            `scale=${upscaledW}:${upscaledH}:force_original_aspect_ratio=increase`,
+            `crop=${upscaledW}:${upscaledH}`,
+            zoompanExpr,
             'format=yuv420p',
             'setsar=1',
           ];

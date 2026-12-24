@@ -661,56 +661,6 @@ Vertical 9:16 extreme macro wildlife photograph of a vivid weaver ant standing h
 
 ---
 
-## 14. বরফ জলের চেয়ে হালকা হয়ে জলের ওপর ভাসে কেন?
-
-### Google AI Flow — Scene Prompts (`9:16` • Without Audio • `8+8+8 = 24s`)
-
-**Scene 1 (00:00 – 00:08):**
-```text
-Vertical 9:16 crystal-clear macro nature close-up of sparkling ice cubes and frozen lake ice floating buoyantly near the surface of deep dark blue water, soft underwater light beams illuminating the submerged portion of ice. No voiceover, no dialogue, no text, no watermark.
-```
-
-**Scene 2 (00:08 – 00:16 • Extend):**
-```text
-Vertical 9:16 smooth 3D molecular chemistry animation zooming deep inside freezing water—showing free-moving molecules locking together into an open glowing hexagonal crystal lattice with spacious hollow gaps inside, making ice expand and become lighter than liquid water. No dialogue, no text, no watermark.
-```
-
-**Scene 3 (00:16 – 00:24 • Extend):**
-```text
-Vertical 9:16 serene underwater winter documentary shot looking up at a thick floating roof of blue ice sealing a frozen pond while colorful fish swim safely in liquid water below, peaceful natural glow. No dialogue, no text, no watermark.
-```
-
-### Audio Transcript (`Google AI Speech` — `~24 sec`)
-```text
-00:00 – 00:08
-প্রায় সব জিনিস জমে কঠিন হলে ভারী হয়ে ডুবে যায়—কিন্তু বরফ জলের ওপরে ভেসে থাকে কেন?
-
-00:08 – 00:16
-আসলে জল জমে বরফ হওয়ার সময় অণুগুলো এমন ছয়-কোণা ফাঁপা খাঁচা বানায় যে আয়তন বেড়ে যায়, ঘনত্ব কমে যায়!
-
-00:16 – 00:24
-হালকা হওয়ায় বরফ ওপরে ভাসে—আর এর জন্যই বরফজমা হ্রদের নিচে আজও মাছ আর জলজ প্রাণীরা বেঁচে থাকে!
-```
-*(একবারে কপি করার জন্য Timestamp-ছাড়া অংশ:)*
-```text
-প্রায় সব জিনিস জমে কঠিন হলে ভারী হয়ে ডুবে যায়... কিন্তু বরফ জলের ওপরে ভেসে থাকে কেন?
-আসলে জল জমে বরফ হওয়ার সময়... অণুগুলো এমন ছয়-কোণা ফাঁপা খাঁচা বানায় যে আয়তন বেড়ে যায়, ঘনত্ব কমে যায়!
-হালকা হওয়ায় বরফ ওপরে ভাসে... আর এর জন্যই বরফজমা হ্রদের নিচে আজও মাছ আর জলজ প্রাণীরা বেঁচে থাকে!
-```
-
-### Thumbnail Generation Prompt (`9:16`)
-```text
-Vertical 9:16 dramatic crystal-clear underwater and surface split shot of glowing translucent blue icebergs floating serenely in deep dark ocean water with faint hexagonal frost patterns inside the ice, dark upper sky-and-ice safe-zone featuring bold, crisp Bengali overlay text reading "বরফ ডোবে না কেন?" in sharp white with glowing icy-cyan accent on "ডোবে না কেন?" and subtle dark drop shadow, floating iceberg unobstructed. No watermark, no extra text.
-```
-- **Thumbnail-এ লেখার জন্য বাংলা Headline:** `বরফ ডোবে না কেন?`
-
-### Facebook Caption (Personal Profile)
-বরফ যদি অন্য জিনিসের মতো জমে ডুবে যেত, তবে শীতকালে পৃথিবীর প্রায় সব মাছ মরে যেত! 🧊🐟 বরফ কীভাবে জলের চেয়ে হালকা হয়ে ভাসে? জেনে নিন ২৪ সেকেন্ডে!
-
-**Hashtags:** `#বরফ #প্রকৃতিরনিয়ম #বিজ্ঞান #ScienceFacts #BanglaReels`
-
----
-
 ## 15. গাছের তো চোখ নেই—তবু সূর্যের দিকেই বেঁকে যায় কীভাবে?
 
 ### Google AI Flow — Scene Prompts (`9:16` • Without Audio • `8+8+8 = 24s`)
