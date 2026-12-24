@@ -68,6 +68,7 @@ const STYLE_OPTIONS = [
   { id: 'ink_explainer', label: 'Ink Explainer', desc: 'Black ink sketch + red accent' },
   { id: 'cinematic', label: 'Cinematic Film', desc: 'Volumetric moody lighting' },
   { id: 'photorealistic', label: 'Photorealistic 8K', desc: 'Natural golden-hour photography' },
+  { id: 'documentary', label: 'Dark Documentary', desc: 'Investigative realism + moody grade' },
 ];
 
 const SAMPLE_BENGALI_TRANSCRIPT = `আমি জানি তোমাকে সব কিছু দিতে পারবো না
@@ -82,6 +83,7 @@ export const TranscriptStudio: React.FC = () => {
   const [transcript, setTranscript] = useState('');
   const [aspectRatio, setAspectRatio] = useState<'9:16' | '16:9' | '1:1'>('9:16');
   const [style, setStyle] = useState<string>('lofi_anime');
+  const [documentaryMode, setDocumentaryMode] = useState<boolean>(false);
   const [watermark, setWatermark] = useState<string>('');
   const [captionPosition, setCaptionPosition] = useState<'center' | 'bottom' | 'none'>('center');
   const [transition, setTransition] = useState<'fade' | 'cut'>('fade');
@@ -254,6 +256,7 @@ export const TranscriptStudio: React.FC = () => {
         outroChannel,
         bgmUrl,
         bgmVolume,
+        documentaryMode: documentaryMode || style === 'documentary',
       });
       startPollingJob(job);
     } catch (err: any) {
@@ -290,6 +293,7 @@ export const TranscriptStudio: React.FC = () => {
         ...(isTrimmed ? { startTime: clampedStart, endTime: clampedEnd } : {}),
         outroChannel: trimOutroChannel,
         ...(trimCaptionMode !== 'auto' ? { captionPosition: trimCaptionMode } : {}),
+        documentaryMode: activeVideo.style === 'documentary' || documentaryMode,
       });
       startPollingJob(job);
     } catch (err: any) {
@@ -527,7 +531,12 @@ export const TranscriptStudio: React.FC = () => {
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setStyle(opt.id)}
+                    onClick={() => {
+                      setStyle(opt.id);
+                      if (opt.id === 'documentary') {
+                        setDocumentaryMode(true);
+                      }
+                    }}
                     className={`p-2.5 rounded-lg border text-left transition-all ${style === opt.id
                       ? 'bg-brand-950/40 border-brand-500 text-white'
                       : 'bg-slate-950/50 border-slate-800 text-slate-400 hover:border-slate-700'
@@ -538,6 +547,28 @@ export const TranscriptStudio: React.FC = () => {
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-amber-950/20 border border-amber-500/30 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+                  🎬 Documentary Mode (Dates, Stats &amp; Dark Grade)
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Auto-extracts dates, years &amp; stats into top-left callout badges with cinematic dark grading.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDocumentaryMode((v) => !v)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0 ${
+                  documentaryMode || style === 'documentary'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                {documentaryMode || style === 'documentary' ? 'ON' : 'OFF'}
+              </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -857,14 +888,48 @@ export const TranscriptStudio: React.FC = () => {
                       {activeVideo.watermark ? ` • ${activeVideo.watermark}` : ''}
                     </p>
                   </div>
-                  <a
-                    href={activeVideo.videoUrl}
-                    download={`${activeVideo.id}.mp4`}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold shrink-0 transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Download MP4
-                  </a>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {!activeVideo.isCustomVideo && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setIsStartingConvert(true);
+                          setErrorMsg(null);
+                          try {
+                            const job = await transcriptStudioService.convertToVertical(activeVideo.id, {
+                              fitMode: 'keep',
+                              documentaryMode: activeVideo.style === 'documentary' || documentaryMode,
+                            });
+                            startPollingJob(job);
+                          } catch (err: any) {
+                            setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to re-render video');
+                          } finally {
+                            setIsStartingConvert(false);
+                          }
+                        }}
+                        disabled={
+                          isStartingConvert ||
+                          Boolean(
+                            activeJob &&
+                              activeJob.status !== 'completed' &&
+                              activeJob.status !== 'failed'
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-semibold transition-colors"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {isStartingConvert ? 'Starting...' : 'Re-render (No AI)'}
+                      </button>
+                    )}
+                    <a
+                      href={activeVideo.videoUrl}
+                      download={`${activeVideo.id}.mp4`}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download MP4
+                    </a>
+                  </div>
                 </div>
 
                 {/* Trim & Create New Reels / Shorts Version without regenerating AI images */}
@@ -1114,11 +1179,48 @@ export const TranscriptStudio: React.FC = () => {
                               : verticalFitMode === 'blur_landscape'
                                 ? 'Create 16:9 YouTube Version'
                                 : verticalFitMode === 'keep'
-                                  ? `Duplicate ${activeVideo.aspectRatio} Video`
+                                  ? `Re-render Same ${activeVideo.aspectRatio} (Effects + Documentary + Thumbnail, No AI)`
                                   : 'Create 9:16 Version'}
                           </>
                         )}
                       </Button>
+
+                      {!isTrimmed && verticalFitMode !== 'keep' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={async () => {
+                            setIsStartingConvert(true);
+                            setErrorMsg(null);
+                            try {
+                              const job = await transcriptStudioService.convertToVertical(activeVideo.id, {
+                                fitMode: 'keep',
+                                outroChannel: trimOutroChannel,
+                                ...(trimCaptionMode !== 'auto' ? { captionPosition: trimCaptionMode } : {}),
+                                documentaryMode: activeVideo.style === 'documentary' || documentaryMode,
+                              });
+                              startPollingJob(job);
+                            } catch (err: any) {
+                              setErrorMsg(err?.response?.data?.error || err?.message || 'Failed to re-render video');
+                            } finally {
+                              setIsStartingConvert(false);
+                            }
+                          }}
+                          disabled={
+                            isStartingConvert ||
+                            Boolean(
+                              activeJob &&
+                                activeJob.status !== 'completed' &&
+                                activeJob.status !== 'failed'
+                            )
+                          }
+                          className="w-full"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 mr-1.5" />
+                          Re-render Same Images &amp; Audio (With New Effects, No AI)
+                        </Button>
+                      )}
                     </div>
                   );
                 })()}

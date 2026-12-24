@@ -420,6 +420,7 @@ export const transcriptStudioService = {
     outroChannel?: OutroChannel;
     bgmUrl?: string | null;
     bgmVolume: number;
+    documentaryMode?: boolean;
   }): Promise<TranscriptJobState> => {
     const res = await api.post('/transcript-studio/generate', payload);
     return res.data.data;
@@ -464,6 +465,7 @@ export const transcriptStudioService = {
       endTime?: number;
       outroChannel?: OutroChannel;
       captionPosition?: 'center' | 'bottom' | 'none';
+      documentaryMode?: boolean;
     }
   ): Promise<TranscriptJobState> => {
     const res = await api.post(`/transcript-studio/${id}/convert-vertical`, payload || {});

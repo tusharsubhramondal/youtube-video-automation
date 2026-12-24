@@ -448,3 +448,310 @@ try {
 
   return outputPath;
 }
+
+/**
+ * Generates an auto-thumbnail PNG from the first scene image with a dark gradient
+ * and crisp Bengali/English bold title text using WPF DirectWrite.
+ */
+export async function renderAutoThumbnailPng(params: {
+  imagePath: string;
+  title: string;
+  outputPath: string;
+  width: number;
+  height: number;
+}): Promise<string> {
+  const { imagePath, title, outputPath, width, height } = params;
+  const outDir = path.dirname(outputPath);
+  if (!fs.existsSync(outDir)) {
+    fs.mkdirSync(outDir, { recursive: true });
+  }
+
+  const manifestPath = path.join(outDir, 'thumb_manifest.json');
+  const scriptPath = path.join(outDir, 'render_thumb.ps1');
+
+  const cleanTitle = (title || 'নতুন গল্প').replace(/\s+/g, ' ').trim().slice(0, 72);
+  fs.writeFileSync(
+    manifestPath,
+    JSON.stringify({ imagePath, title: cleanTitle, outputPath, width, height }),
+    'utf-8'
+  );
+
+  const psScript = `param([string]$ManifestPath)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName WindowsBase
+
+$m = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$w = [int]$m.width
+$h = [int]$m.height
+
+$bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+$bmp.BeginInit()
+$bmp.UriSource = New-Object System.Uri([string]$m.imagePath)
+$bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+$bmp.EndInit()
+$bmp.Freeze()
+
+$scale = [Math]::Max($w / $bmp.PixelWidth, $h / $bmp.PixelHeight)
+$drawW = $bmp.PixelWidth * $scale
+$drawH = $bmp.PixelHeight * $scale
+$drawX = ($w - $drawW) / 2.0
+$drawY = ($h - $drawH) / 2.0
+
+$dv = New-Object System.Windows.Media.DrawingVisual
+$dc = $dv.RenderOpen()
+$dc.DrawImage($bmp, (New-Object System.Windows.Rect($drawX, $drawY, $drawW, $drawH)))
+
+# Bottom-to-top dark gradient for high text contrast
+$grad = New-Object System.Windows.Media.LinearGradientBrush
+$grad.StartPoint = New-Object System.Windows.Point(0, 0.25)
+$grad.EndPoint = New-Object System.Windows.Point(0, 1.0)
+$grad.GradientStops.Add((New-Object System.Windows.Media.GradientStop([System.Windows.Media.Color]::FromArgb(20, 0, 0, 0), 0.0)))
+$grad.GradientStops.Add((New-Object System.Windows.Media.GradientStop([System.Windows.Media.Color]::FromArgb(165, 0, 0, 0), 0.55)))
+$grad.GradientStops.Add((New-Object System.Windows.Media.GradientStop([System.Windows.Media.Color]::FromArgb(235, 8, 10, 16), 1.0)))
+$dc.DrawRectangle($grad, $null, (New-Object System.Windows.Rect(0, 0, $w, $h)))
+
+$bnCulture = [System.Globalization.CultureInfo]::GetCultureInfo("bn-IN")
+$boldFace = New-Object System.Windows.Media.Typeface(
+  (New-Object System.Windows.Media.FontFamily("Nirmala UI")),
+  [System.Windows.FontStyles]::Normal,
+  [System.Windows.FontWeights]::Bold,
+  [System.Windows.FontStretches]::Normal
+)
+
+$fontSize = if ($w -gt $h) { 64.0 } else { 58.0 }
+$padX = if ($w -gt $h) { 72.0 } else { 56.0 }
+$maxW = [double]($w - $padX * 2)
+
+$goldBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(250, 204, 21))
+$shadowBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(230, 0, 0, 0))
+
+$ftShadow = New-Object System.Windows.Media.FormattedText([string]$m.title, $bnCulture, [System.Windows.FlowDirection]::LeftToRight, $boldFace, $fontSize, $shadowBrush, 1.0)
+$ftShadow.MaxTextWidth = $maxW
+$ftShadow.TextAlignment = [System.Windows.TextAlignment]::Center
+
+$ftText = New-Object System.Windows.Media.FormattedText([string]$m.title, $bnCulture, [System.Windows.FlowDirection]::LeftToRight, $boldFace, $fontSize, $goldBrush, 1.0)
+$ftText.MaxTextWidth = $maxW
+$ftText.TextAlignment = [System.Windows.TextAlignment]::Center
+
+$textY = $h - $ftText.Height - ($(if ($w -gt $h) { 68.0 } else { 140.0 }))
+$barW = [Math]::Min(220.0, $maxW * 0.45)
+$barX = ($w - $barW) / 2.0
+$barY = $textY - 24.0
+$dc.DrawRoundedRectangle($goldBrush, $null, (New-Object System.Windows.Rect($barX, $barY, $barW, 7.0)), 3.5, 3.5)
+
+$sx = $padX + 4.0
+$sy = $textY + 4.0
+$dc.DrawText($ftShadow, (New-Object System.Windows.Point($sx, $sy)))
+$dc.DrawText($ftText, (New-Object System.Windows.Point($padX, $textY)))
+$dc.Close()
+
+$rtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap($w, $h, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
+$rtb.Render($dv)
+$enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+$enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($rtb))
+$stream = [System.IO.File]::Open([string]$m.outputPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+try {
+  $enc.Save($stream)
+} finally {
+  $stream.Close()
+}
+`;
+
+  fs.writeFileSync(scriptPath, `\uFEFF${psScript}`, 'utf-8');
+
+  await new Promise<void>((resolve, reject) => {
+    execFile(
+      'powershell',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-ManifestPath', manifestPath],
+      { timeout: 60000 },
+      (err, _stdout, stderr) => {
+        if (err) {
+          logger.error('[CaptionOverlay] Auto thumbnail render error:', stderr || err.message);
+          reject(new Error(`Auto thumbnail render failed: ${stderr || err.message}`));
+        } else {
+          resolve();
+        }
+      }
+    );
+  });
+
+  return outputPath;
+}
+
+export interface DocumentaryCalloutSpec {
+  id: string;
+  text: string;
+  accent: 'amber' | 'red';
+  startTime: number;
+  endTime: number;
+  pngPath?: string;
+}
+
+/**
+ * Extracts a concise Documentary Callout badge (dates, stats, or chapter title)
+ * from a scene's caption text.
+ */
+export function extractDocumentaryCallout(
+  rawText: string
+): { text: string; accent: 'amber' | 'red' } | null {
+  const clean = (rawText || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+
+  const headingMatch = clean.match(/^##\s*(.+)$/);
+  if (headingMatch) {
+    return { text: headingMatch[1].trim().slice(0, 42), accent: 'amber' };
+  }
+
+  // Urgent / tragedy / warning stats -> red badge
+  const tragedyMatch = clean.match(
+    /((?:কমপক্ষে\s*)?[০-৯0-9]+\s*(?:জন\s*(?:শ্রমিক\s*)?(?:মৃত|মারা\s*যান|গ্রেপ্তার|অভিযুক্ত)|শতাংশ)|[০-৯0-9]+\s*থেকে\s*[০-৯0-9]+\s*শতাংশ|১\.২৫|5\s*to\s*15%)/i
+  );
+  if (tragedyMatch) {
+    return { text: tragedyMatch[1].trim(), accent: 'red' };
+  }
+
+  // Dates / years -> amber badge
+  const dateMatch = clean.match(
+    /([০-৯0-9]{1,2}\s*(?:জানুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর|January|February|March|April|May|June|July|August|September|October|November|December)[,\s]*[০-৯0-9]{0,4}|(?:19|20)[0-9]{2}|[১৯২০][০-৯]{3})/i
+  );
+  if (dateMatch) {
+    return { text: dateMatch[1].replace(/,\s*$/, '').trim(), accent: 'amber' };
+  }
+
+  return null;
+}
+
+/**
+ * Renders top-left Documentary Callout Badge PNGs (dates, stats, chapter tags)
+ * with crisp DirectWrite Bengali text in a single PowerShell batch.
+ */
+export async function renderDocumentaryCalloutOverlays(params: {
+  scenes: { captionText: string; startTime: number; endTime: number }[];
+  width: number;
+  height: number;
+  outputDir: string;
+}): Promise<DocumentaryCalloutSpec[]> {
+  const { scenes, width, height, outputDir } = params;
+  if (process.platform !== 'win32') return [];
+
+  const callouts: DocumentaryCalloutSpec[] = [];
+  for (let i = 0; i < scenes.length; i++) {
+    const extracted = extractDocumentaryCallout(scenes[i].captionText);
+    if (!extracted) continue;
+    const dur = scenes[i].endTime - scenes[i].startTime;
+    if (dur < 1.0) continue;
+    callouts.push({
+      id: `doc_${i + 1}`,
+      text: extracted.text,
+      accent: extracted.accent,
+      startTime: scenes[i].startTime,
+      endTime: scenes[i].endTime,
+    });
+  }
+
+  if (callouts.length === 0) return [];
+
+  if (!fs.existsSync(outputDir)) {
+    fs.mkdirSync(outputDir, { recursive: true });
+  }
+
+  const manifestPath = path.join(outputDir, 'doc_manifest.json');
+  const scriptPath = path.join(outputDir, 'render_doc_overlays.ps1');
+
+  const manifest = {
+    width,
+    height,
+    items: callouts.map((c) => ({
+      id: c.id,
+      text: c.text,
+      accent: c.accent,
+      pngPath: path.join(outputDir, `${c.id}.png`),
+    })),
+  };
+
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf-8');
+
+  const psScript = `param([string]$ManifestPath)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName WindowsBase
+
+$m = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$w = [int]$m.width
+$h = [int]$m.height
+
+$bnCulture = [System.Globalization.CultureInfo]::GetCultureInfo("bn-IN")
+$boldFace = New-Object System.Windows.Media.Typeface(
+  (New-Object System.Windows.Media.FontFamily("Nirmala UI")),
+  [System.Windows.FontStyles]::Normal,
+  [System.Windows.FontWeights]::Bold,
+  [System.Windows.FontStretches]::Normal
+)
+
+$fontSize = if ($w -gt $h) { 32.0 } else { 30.0 }
+$padX = 24.0
+$padY = 12.0
+$marginLeft = if ($w -gt $h) { 56.0 } else { 36.0 }
+$marginTop = if ($w -gt $h) { 52.0 } else { 110.0 }
+
+$bgBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(220, 15, 23, 42))
+$amberBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(245, 158, 11))
+$redBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(239, 68, 68))
+
+foreach ($item in $m.items) {
+  $dv = New-Object System.Windows.Media.DrawingVisual
+  $dc = $dv.RenderOpen()
+
+  $accentBrush = if ($item.accent -eq "red") { $redBrush } else { $amberBrush }
+  $ft = New-Object System.Windows.Media.FormattedText([string]$item.text, $bnCulture, [System.Windows.FlowDirection]::LeftToRight, $boldFace, $fontSize, [System.Windows.Media.Brushes]::White, 1.0)
+  $ft.MaxTextWidth = [double]($w * 0.72)
+
+  $boxW = $ft.Width + $padX * 2 + 12.0
+  $boxH = $ft.Height + $padY * 2
+
+  $textX = $marginLeft + $padX + 6.0
+  $textY = $marginTop + $padY
+  $dc.DrawRoundedRectangle($bgBrush, $null, (New-Object System.Windows.Rect($marginLeft, $marginTop, $boxW, $boxH)), 10.0, 10.0)
+  $dc.DrawRoundedRectangle($accentBrush, $null, (New-Object System.Windows.Rect($marginLeft, $marginTop, 8.0, $boxH)), 4.0, 4.0)
+  $dc.DrawText($ft, (New-Object System.Windows.Point($textX, $textY)))
+  $dc.Close()
+
+  $rtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap($w, $h, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
+  $rtb.Render($dv)
+  $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+  $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($rtb))
+  $stream = [System.IO.File]::Open([string]$item.pngPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+  try {
+    $enc.Save($stream)
+  } finally {
+    $stream.Close()
+  }
+}
+`;
+
+  fs.writeFileSync(scriptPath, `\uFEFF${psScript}`, 'utf-8');
+
+  await new Promise<void>((resolve, reject) => {
+    execFile(
+      'powershell',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-ManifestPath', manifestPath],
+      { timeout: 60000 },
+      (err, _stdout, stderr) => {
+        if (err) {
+          logger.error('[CaptionOverlay] Documentary callout render error:', stderr || err.message);
+          reject(new Error(`Documentary callout render failed: ${stderr || err.message}`));
+        } else {
+          resolve();
+        }
+      }
+    );
+  });
+
+  return callouts.map((c, idx) => ({
+    ...c,
+    pngPath: manifest.items[idx].pngPath,
+  }));
+}

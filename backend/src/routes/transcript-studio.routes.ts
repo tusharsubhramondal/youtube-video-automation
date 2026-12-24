@@ -14,7 +14,10 @@ import { resolveAssetLocalPath } from '../utils/storage.util.js';
 import {
   renderCaptionPngOverlays,
   renderOutroCardPng,
+  renderAutoThumbnailPng,
+  renderDocumentaryCalloutOverlays,
   CaptionOverlaySpec,
+  DocumentaryCalloutSpec,
 } from '../utils/caption-overlay.util.js';
 
 const router = Router();
@@ -145,6 +148,11 @@ const STYLE_PROMPTS: Record<string, { label: string; suffix: string }> = {
     label: 'Photorealistic 8K',
     suffix:
       'photorealistic 8k photography, golden hour natural lighting, crisp details, rich atmosphere, no text',
+  },
+  documentary: {
+    label: 'Dark Documentary',
+    suffix:
+      'dark investigative documentary cinematography, moody dramatic lighting, realistic archival and industrial atmosphere, high contrast shadows, 35mm film texture, serious journalistic tone, no text, no watermark',
   },
 };
 
@@ -1001,6 +1009,9 @@ export async function buildCombinedMainAndOutroAudio(params: {
 export function stitchTranscriptVideo(params: {
   imagePaths: string[];
   durations: number[];
+  sceneTexts?: string[];
+  documentaryMode?: boolean;
+  docCalloutOverlays?: DocumentaryCalloutSpec[];
   assPath?: string;
   captionOverlays?: CaptionOverlaySpec[];
   watermarkPngPath?: string;
@@ -1018,6 +1029,9 @@ export function stitchTranscriptVideo(params: {
   const {
     imagePaths,
     durations,
+    sceneTexts = [],
+    documentaryMode = false,
+    docCalloutOverlays = [],
     assPath,
     captionOverlays = [],
     watermarkPngPath,
@@ -1069,6 +1083,17 @@ export function stitchTranscriptVideo(params: {
       }
     }
 
+    // 2b. Optional Documentary Callout Badge PNG overlays
+    const docInputIndices: number[] = [];
+    for (const doc of docCalloutOverlays) {
+      if (doc.pngPath && fs.existsSync(doc.pngPath)) {
+        cmd = cmd.input(doc.pngPath);
+        docInputIndices.push(inputCounter++);
+      } else {
+        docInputIndices.push(-1);
+      }
+    }
+
     // 3. Optional watermark PNG overlay input
     let watermarkInputIdx = -1;
     if (watermarkPngPath && fs.existsSync(watermarkPngPath)) {
@@ -1105,32 +1130,111 @@ export function stitchTranscriptVideo(params: {
       }
     }
 
+    const detectSceneEffects = (
+      text: string,
+      idx: number
+    ): {
+      motion: 'zoom_in' | 'zoom_out' | 'pan_lr' | 'pan_rl' | 'shake' | 'zoom_punch';
+      particle: 'none' | 'rain' | 'sparkles' | 'fog' | 'dust';
+    } => {
+      const t = (text || '').toLowerCase();
+      const hasShock = documentaryMode
+        ? /(বিস্ফোরণ|explosion)/i.test(t)
+        : /(অবাক|হঠাৎ|চমকে|চিৎকার|ভূত|মাকড়সা|সাপ|গর্ত|আগুন|অপবাদ|ডিভোর্স|shock|scream|sudden|jumpscare|monster|ghost|spider|snake|surprise|twist|!)/i.test(
+            t
+          );
+      const hasFear =
+        !documentaryMode &&
+        /(ভয়|কাঁপ|অন্ধকার|ধোঁয়া|ঝগড়া|রাগ|কান্না|পিছলে|আতঙ্ক|fear|tremble|fire|smoke|anger|danger|horror|scary)/i.test(
+          t
+        );
+      const hasRain =
+        /(বৃষ্টি|জল|কাদা|ভিজ|অশ্রু|rain|storm|wet|tears|water|puddle)/i.test(t);
+      const hasSparkle =
+        /(জাদু|গুপ্তধন|সোনা|আলো|তারা|স্বপ্ন|খুশি|বন্ধু|magic|treasure|gold|sparkle|glow|star|happy|light)/i.test(
+          t
+        );
+      const hasFog =
+        /(কুয়াশা|অন্ধকার|রাত|সুড়ঙ্গ|ভূত|ভয়|fog|mist|dark|night|tunnel|eerie|shadow|ghost)/i.test(
+          t
+        );
+      const hasDust =
+        /(ধুলো|গ্রাম|বাতাস|বাক্স|পুরনো|dust|village|sunlight|warm|cozy|forest|tree)/i.test(
+          t
+        );
+
+      let motion: 'zoom_in' | 'zoom_out' | 'pan_lr' | 'pan_rl' | 'shake' | 'zoom_punch';
+      if (hasShock && idx % 2 === 1) {
+        motion = 'zoom_punch';
+      } else if (hasFear) {
+        motion = 'shake';
+      } else if (hasShock) {
+        motion = 'zoom_punch';
+      } else {
+        const base = idx % 4;
+        motion =
+          base === 0
+            ? 'zoom_in'
+            : base === 1
+              ? 'pan_lr'
+              : base === 2
+                ? 'zoom_out'
+                : 'pan_rl';
+      }
+
+      const particle = hasRain
+        ? 'rain'
+        : hasSparkle
+          ? 'sparkles'
+          : hasFog
+            ? 'fog'
+            : hasDust
+              ? 'dust'
+              : 'none';
+
+      return { motion, particle };
+    };
+
     const filters: string[] = [];
     for (let i = 0; i < imagePaths.length; i++) {
       const clipDur = Math.max(0.7, durations[i]);
       const frameCount = Math.max(1, Math.round(clipDur * fps));
       const upscaledW = width * 2;
       const upscaledH = height * 2;
-      const motionVariant = i % 4;
-      const zoompanExpr =
-        motionVariant === 0
-          ? `zoompan=z='1+0.12*(on/${frameCount})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`
-          : motionVariant === 1
-            ? `zoompan=z='1.10':x='(iw-iw/zoom)*(on/${frameCount})':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`
-            : motionVariant === 2
-              ? `zoompan=z='1.12-0.12*(on/${frameCount})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`
-              : `zoompan=z='1.10':x='(iw-iw/zoom)*(1-on/${frameCount})':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`;
+      const outro = isOutroScene(i);
+      const { motion, particle } = outro
+        ? { motion: 'zoom_in' as const, particle: 'none' as const }
+        : detectSceneEffects(sceneTexts[i] || '', i);
 
-      const clipFadeFilters: string[] = isOutroScene(i)
+      let zoompanExpr: string;
+      if (motion === 'zoom_punch') {
+        zoompanExpr = `zoompan=z='if(lt(on,10),1+0.02*on,1.20-0.06*((on-10)/max(1,${frameCount}-10)))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`;
+      } else if (motion === 'shake') {
+        zoompanExpr = `zoompan=z='1.06':x='(iw-iw/zoom)/2+(iw*0.005)*sin(on*0.6)':y='(ih-ih/zoom)/2+(ih*0.004)*cos(on*0.8)':d=${frameCount}:s=${width}x${height}:fps=${fps}`;
+      } else if (motion === 'zoom_in') {
+        zoompanExpr = `zoompan=z='1+0.12*(on/${frameCount})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`;
+      } else if (motion === 'pan_lr') {
+        zoompanExpr = `zoompan=z='1.10':x='(iw-iw/zoom)*(on/${frameCount})':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`;
+      } else if (motion === 'zoom_out') {
+        zoompanExpr = `zoompan=z='1.12-0.12*(on/${frameCount})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`;
+      } else {
+        zoompanExpr = `zoompan=z='1.10':x='(iw-iw/zoom)*(1-on/${frameCount})':y='ih/2-(ih/zoom/2)':d=${frameCount}:s=${width}x${height}:fps=${fps}`;
+      }
+
+      const clipFadeFilters: string[] = outro
         ? [`scale=${width}:${height}`, `fps=${fps}`, 'format=yuv420p', 'setsar=1']
         : [
             `scale=${upscaledW}:${upscaledH}:force_original_aspect_ratio=increase`,
             `crop=${upscaledW}:${upscaledH}`,
             zoompanExpr,
+            ...(documentaryMode && particle !== 'fog'
+              ? ['eq=contrast=1.08:saturation=0.88:brightness=-0.02', 'vignette=angle=PI/4']
+              : []),
+            ...(particle === 'fog' ? ['vignette=angle=PI/4', 'eq=contrast=1.05:brightness=-0.03'] : []),
             'format=yuv420p',
             'setsar=1',
           ];
-      const effectiveDur = isOutroScene(i) ? clipDur : frameCount / fps;
+      const effectiveDur = outro ? clipDur : frameCount / fps;
       if (transition === 'fade') {
         if (i > 0) {
           clipFadeFilters.push('fade=t=in:st=0:d=0.30');
@@ -1142,7 +1246,30 @@ export function stitchTranscriptVideo(params: {
         const outStart = Math.max(0, effectiveDur - 0.5).toFixed(3);
         clipFadeFilters.push(`fade=t=out:st=${outStart}:d=0.5`);
       }
-      filters.push(`[${i}:v]${clipFadeFilters.join(',')}[v${i}]`);
+
+      if (!outro && (particle === 'rain' || particle === 'sparkles' || particle === 'dust')) {
+        const baseLabel = `vb${i}`;
+        const pLabel = `vp${i}`;
+        filters.push(`[${i}:v]${clipFadeFilters.join(',')}[${baseLabel}]`);
+        if (particle === 'rain') {
+          filters.push(
+            `color=c=black:s=320x180:r=${fps}:d=${effectiveDur.toFixed(3)},noise=alls=90:allf=t,lutyuv=y='if(gt(val,236),210,0)':u=128:v=128,scale=320:900:flags=bilinear,crop=320:180:0:0,scale=${width}:${height}:flags=bilinear,format=yuv420p,setsar=1[${pLabel}]`,
+            `[${baseLabel}][${pLabel}]blend=all_mode=screen:all_opacity=0.35:shortest=1[v${i}]`
+          );
+        } else if (particle === 'sparkles') {
+          filters.push(
+            `color=c=black:s=240x135:r=15:d=${effectiveDur.toFixed(3)},noise=alls=85:allf=t,lutyuv=y='if(gt(val,242),255,0)':u=115:v=145,scale=${width}:${height}:flags=bilinear,fps=${fps},format=yuv420p,setsar=1[${pLabel}]`,
+            `[${baseLabel}][${pLabel}]blend=all_mode=screen:all_opacity=0.38:shortest=1[v${i}]`
+          );
+        } else {
+          filters.push(
+            `color=c=black:s=200x112:r=12:d=${effectiveDur.toFixed(3)},noise=alls=75:allf=t,lutyuv=y='if(gt(val,244),190,0)':u=124:v=134,scale=${width}:${height}:flags=bilinear,fps=${fps},format=yuv420p,setsar=1[${pLabel}]`,
+            `[${baseLabel}][${pLabel}]blend=all_mode=screen:all_opacity=0.25:shortest=1[v${i}]`
+          );
+        }
+      } else {
+        filters.push(`[${i}:v]${clipFadeFilters.join(',')}[v${i}]`);
+      }
     }
 
     let videoStageLabel = 'v0';
@@ -1163,6 +1290,20 @@ export function stitchTranscriptVideo(params: {
         const nextLabel = `vc${i}`;
         const st = captionOverlays[i].startTime.toFixed(3);
         const en = captionOverlays[i].endTime.toFixed(3);
+        filters.push(
+          `[${videoStageLabel}][${idx}:v]overlay=0:0:eof_action=repeat:enable='between(t,${st},${en})'[${nextLabel}]`
+        );
+        videoStageLabel = nextLabel;
+      }
+    }
+
+    if (docCalloutOverlays.length > 0 && docInputIndices.some((idx) => idx >= 0)) {
+      for (let i = 0; i < docCalloutOverlays.length; i++) {
+        const idx = docInputIndices[i];
+        if (idx < 0) continue;
+        const nextLabel = `vd${i}`;
+        const st = docCalloutOverlays[i].startTime.toFixed(3);
+        const en = docCalloutOverlays[i].endTime.toFixed(3);
         filters.push(
           `[${videoStageLabel}][${idx}:v]overlay=0:0:eof_action=repeat:enable='between(t,${st},${en})'[${nextLabel}]`
         );
@@ -1299,6 +1440,7 @@ async function processTranscriptJob(
     outroChannel: OutroChannel;
     bgmUrl?: string | null;
     bgmVolume: number;
+    documentaryMode?: boolean;
   }
 ) {
   const job = jobs.get(jobId);
@@ -1532,9 +1674,36 @@ async function processTranscriptJob(
       }
     }
 
+    const isDocumentary = Boolean(payload.documentaryMode || payload.style === 'documentary');
+    let docCalloutOverlays: DocumentaryCalloutSpec[] = [];
+    if (isDocumentary && process.platform === 'win32') {
+      const docSceneInputs = scenes.map((s, idx) => {
+        const firstCap = timedOverlaySpecs.find((t) => t.id.startsWith(`s${idx + 1}_`));
+        const lastCap = [...timedOverlaySpecs].reverse().find((t) => t.id.startsWith(`s${idx + 1}_`));
+        return {
+          captionText: s.captionText,
+          startTime: firstCap?.startTime ?? 0,
+          endTime: lastCap?.endTime ?? totalDuration,
+        };
+      });
+      try {
+        docCalloutOverlays = await renderDocumentaryCalloutOverlays({
+          scenes: docSceneInputs,
+          width: ratioCfg.renderW,
+          height: ratioCfg.renderH,
+          outputDir: path.join(jobDir, 'doc_overlays'),
+        });
+      } catch (docErr: any) {
+        logger.warn('[TranscriptStudio] Documentary callout render skipped:', docErr?.message || docErr);
+      }
+    }
+
     const renderedDuration = await stitchTranscriptVideo({
       imagePaths: stitchImages,
       durations: stitchDurations,
+      sceneTexts: scenes.map((s) => s.captionText),
+      documentaryMode: isDocumentary,
+      docCalloutOverlays,
       assPath,
       captionOverlays,
       watermarkPngPath,
@@ -1551,6 +1720,23 @@ async function processTranscriptJob(
         job.progress = Math.min(99, 80 + Math.round((pct / 100) * 19));
       },
     });
+
+    let thumbnailUrl = scenes[0]?.imageUrl;
+    if (stitchImages[0] && fs.existsSync(stitchImages[0])) {
+      try {
+        const autoThumbPath = path.join(jobDir, 'thumbnail.png');
+        await renderAutoThumbnailPng({
+          imagePath: stitchImages[0],
+          title,
+          outputPath: autoThumbPath,
+          width: ratioCfg.renderW,
+          height: ratioCfg.renderH,
+        });
+        thumbnailUrl = `/uploads/transcript-studio/${jobId}/thumbnail.png`;
+      } catch (thumbErr: any) {
+        logger.warn('[TranscriptStudio] Auto thumbnail skipped:', thumbErr?.message || thumbErr);
+      }
+    }
 
     const item: TranscriptVideoItem = {
       id: jobId,
@@ -1572,7 +1758,7 @@ async function processTranscriptJob(
       bgmVolume: payload.bgmVolume,
       totalDuration: renderedDuration,
       videoUrl: `/uploads/transcript-studio/${jobId}/${outputFilename}`,
-      thumbnailUrl: scenes[0]?.imageUrl,
+      thumbnailUrl,
       scenes,
       createdAt: new Date().toISOString(),
     };
@@ -1606,6 +1792,7 @@ export interface ConvertVerticalOptions {
   endTime?: number;
   outroChannel?: OutroChannel;
   captionPosition?: 'center' | 'bottom' | 'none';
+  documentaryMode?: boolean;
 }
 
 async function processCustomVideoConvertOrTrim(params: {
@@ -2291,9 +2478,36 @@ async function processConvertVerticalJob(
     const outputFilename = `${jobId}.mp4`;
     const outputPath = path.join(jobDir, outputFilename);
 
+    const isDocumentary = Boolean(options.documentaryMode ?? sourceItem.style === 'documentary');
+    let docCalloutOverlays: DocumentaryCalloutSpec[] = [];
+    if (isDocumentary && process.platform === 'win32') {
+      const docSceneInputs = convertedScenes.map((s, idx) => {
+        const firstCap = timedOverlaySpecs.find((t) => t.id.startsWith(`s${idx + 1}_`));
+        const lastCap = [...timedOverlaySpecs].reverse().find((t) => t.id.startsWith(`s${idx + 1}_`));
+        return {
+          captionText: s.captionText,
+          startTime: firstCap?.startTime ?? 0,
+          endTime: lastCap?.endTime ?? totalMainDuration,
+        };
+      });
+      try {
+        docCalloutOverlays = await renderDocumentaryCalloutOverlays({
+          scenes: docSceneInputs,
+          width: ratioCfg.renderW,
+          height: ratioCfg.renderH,
+          outputDir: path.join(jobDir, 'doc_overlays'),
+        });
+      } catch (docErr: any) {
+        logger.warn('[TranscriptStudio] Documentary callout render skipped in remix:', docErr?.message || docErr);
+      }
+    }
+
     const renderedDuration = await stitchTranscriptVideo({
       imagePaths: stitchImages,
       durations: stitchDurations,
+      sceneTexts: convertedScenes.map((s) => s.captionText),
+      documentaryMode: isDocumentary,
+      docCalloutOverlays,
       assPath,
       captionOverlays,
       watermarkPngPath,
@@ -2321,6 +2535,23 @@ async function processConvertVerticalJob(
           ? `${baseTitle} (16:9)`
           : `${baseTitle} (Copy)`;
 
+    let thumbnailUrl = convertedScenes[0]?.imageUrl;
+    if (stitchImages[0] && fs.existsSync(stitchImages[0])) {
+      try {
+        const autoThumbPath = path.join(jobDir, 'thumbnail.png');
+        await renderAutoThumbnailPng({
+          imagePath: stitchImages[0],
+          title: newTitle,
+          outputPath: autoThumbPath,
+          width: ratioCfg.renderW,
+          height: ratioCfg.renderH,
+        });
+        thumbnailUrl = `/uploads/transcript-studio/${jobId}/thumbnail.png`;
+      } catch (thumbErr: any) {
+        logger.warn('[TranscriptStudio] Auto thumbnail skipped in remix:', thumbErr?.message || thumbErr);
+      }
+    }
+
     const newItem: TranscriptVideoItem = {
       ...sourceItem,
       id: jobId,
@@ -2333,7 +2564,7 @@ async function processConvertVerticalJob(
       outroChannel: activeOutroChannel,
       totalDuration: renderedDuration,
       videoUrl: `/uploads/transcript-studio/${jobId}/${outputFilename}`,
-      thumbnailUrl: convertedScenes[0]?.imageUrl,
+      thumbnailUrl,
       scenes: convertedScenes,
       hasOriginalAudioBackup: false,
       hasPreWatermarkBackup: false,
@@ -2551,6 +2782,7 @@ router.post('/generate', (req: Request, res: Response) => {
     outroChannel,
     bgmUrl = null,
     bgmVolume = 0.25,
+    documentaryMode = false,
   } = req.body || {};
 
   if (!transcript || typeof transcript !== 'string' || !transcript.trim()) {
@@ -2606,6 +2838,7 @@ router.post('/generate', (req: Request, res: Response) => {
     outroChannel: safeOutroChannel,
     bgmUrl: typeof bgmUrl === 'string' && bgmUrl.trim() ? bgmUrl.trim() : null,
     bgmVolume: safeBgmVol,
+    documentaryMode: Boolean(documentaryMode || safeStyle === 'documentary'),
   });
 
   res.status(202).json({ success: true, data: initialJob });
@@ -3063,6 +3296,7 @@ router.post('/:id/convert-vertical', (req: Request, res: Response) => {
     endTime: Number.isFinite(parsedEnd) ? parsedEnd : undefined,
     outroChannel,
     captionPosition,
+    documentaryMode: typeof req.body?.documentaryMode === 'boolean' ? req.body.documentaryMode : undefined,
   });
 
   res.status(202).json({ success: true, data: initialJob });
