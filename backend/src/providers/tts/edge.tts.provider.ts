@@ -57,60 +57,86 @@ export class EdgeTTSProvider implements TTSProvider {
     durationSeconds: number;
   }> {
     const voiceId = this.resolveVoiceId(options.voiceStyle, options.language);
-    logger.info(`[EdgeTTS] Synthesizing speech with neural voice "${voiceId}" for: "${options.text.substring(0, 40)}..."`);
+    // Clean text of emojis/XML-unsafe chars that can break Edge TTS SSML
+    const cleanText = (options.text || '')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+      .replace(/[<>&]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const ttsText = cleanText || options.text;
 
-    try {
-      const tts = new MsEdgeTTS();
-      await tts.setMetadata(voiceId, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+    logger.info(`[EdgeTTS] Synthesizing speech with neural voice "${voiceId}" for: "${ttsText.substring(0, 40)}..."`);
 
-      const targetDir = path.dirname(options.outputPath);
-      if (!fs.existsSync(targetDir)) {
-        fs.mkdirSync(targetDir, { recursive: true });
-      }
+    const maxAttempts = 3;
+    let lastErr: any = null;
 
-      const { audioStream } = tts.toStream(options.text);
-      const fileStream = fs.createWriteStream(options.outputPath);
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const tts = new MsEdgeTTS();
+        await tts.setMetadata(voiceId, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
 
-      let bytesReceived = 0;
-      audioStream.on('data', (chunk) => {
-        bytesReceived += chunk.length;
-      });
-
-      await new Promise<void>((resolve, reject) => {
-        audioStream.pipe(fileStream);
-        fileStream.on('finish', () => resolve());
-        audioStream.on('error', (err) => {
-          logger.error('[EdgeTTS] Audio stream error:', err);
-          reject(err);
-        });
-        fileStream.on('error', (err) => {
-          logger.error('[EdgeTTS] File write error:', err);
-          reject(err);
-        });
-      });
-
-      // Strict validation: Verify non-empty audio file
-      if (!fs.existsSync(options.outputPath) || fs.statSync(options.outputPath).size < 200 || bytesReceived === 0) {
-        if (fs.existsSync(options.outputPath)) {
-          try { fs.unlinkSync(options.outputPath); } catch (_) {}
+        const targetDir = path.dirname(options.outputPath);
+        if (!fs.existsSync(targetDir)) {
+          fs.mkdirSync(targetDir, { recursive: true });
         }
-        throw new Error(`Edge TTS produced an empty or invalid audio stream (0 bytes received) with voice "${voiceId}".`);
+
+        const { audioStream } = tts.toStream(ttsText);
+        const fileStream = fs.createWriteStream(options.outputPath);
+
+        let bytesReceived = 0;
+        audioStream.on('data', (chunk) => {
+          bytesReceived += chunk.length;
+        });
+
+        await new Promise<void>((resolve, reject) => {
+          audioStream.pipe(fileStream);
+          fileStream.on('finish', () => resolve());
+          audioStream.on('error', (err) => {
+            // If substantial audio bytes already arrived before premature close, allow validation to check it
+            if (bytesReceived > 2048 && String(err?.message || '').includes('no turn.end received')) {
+              logger.warn(`[EdgeTTS] Stream closed without turn.end after ${bytesReceived} bytes; keeping audio.`);
+              fileStream.end();
+              resolve();
+              return;
+            }
+            logger.error('[EdgeTTS] Audio stream error:', err);
+            reject(err);
+          });
+          fileStream.on('error', (err) => {
+            logger.error('[EdgeTTS] File write error:', err);
+            reject(err);
+          });
+        });
+
+        // Strict validation: Verify non-empty audio file
+        if (!fs.existsSync(options.outputPath) || fs.statSync(options.outputPath).size < 200 || bytesReceived === 0) {
+          if (fs.existsSync(options.outputPath)) {
+            try { fs.unlinkSync(options.outputPath); } catch (_) {}
+          }
+          throw new Error(`Edge TTS produced an empty or invalid audio stream (0 bytes received) with voice "${voiceId}".`);
+        }
+
+        const duration = await this.getAudioDuration(options.outputPath, ttsText);
+        const relPath = path.relative(config.storage.uploadDir, options.outputPath).replace(/\\/g, '/');
+
+        logger.info(`[EdgeTTS] Successfully synthesized ${duration.toFixed(2)}s audio (${bytesReceived} bytes): ${relPath}`);
+
+        return {
+          url: `/uploads/${relPath}`,
+          localPath: options.outputPath,
+          durationSeconds: duration,
+        };
+      } catch (err: any) {
+        lastErr = err;
+        logger.warn(`[EdgeTTS] Attempt ${attempt}/${maxAttempts} failed: ${err.message}`);
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 600 * attempt));
+        }
       }
-
-      const duration = await this.getAudioDuration(options.outputPath, options.text);
-      const relPath = path.relative(config.storage.uploadDir, options.outputPath).replace(/\\/g, '/');
-
-      logger.info(`[EdgeTTS] Successfully synthesized ${duration.toFixed(2)}s audio (${bytesReceived} bytes): ${relPath}`);
-
-      return {
-        url: `/uploads/${relPath}`,
-        localPath: options.outputPath,
-        durationSeconds: duration,
-      };
-    } catch (err: any) {
-      logger.error(`[EdgeTTS] Synthesis failed: ${err.message}`);
-      throw err;
     }
+
+    logger.error(`[EdgeTTS] Synthesis failed after ${maxAttempts} attempts: ${lastErr?.message}`);
+    throw lastErr;
   }
 
   private resolveVoiceId(voiceStyle?: string, language?: string): string {

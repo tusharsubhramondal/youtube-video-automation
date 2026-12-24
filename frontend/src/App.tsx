@@ -23,6 +23,7 @@ import { ImageGenerator } from './pages/ImageGenerator';
 import { AudioStudio } from './pages/AudioStudio';
 import { TranscriptStudio } from './pages/TranscriptStudio';
 import { PublishHub } from './pages/PublishHub';
+import { CartoonStudio } from './pages/CartoonStudio';
 
 export const App: React.FC = () => {
   return (
@@ -59,6 +60,7 @@ export const App: React.FC = () => {
             <Route path="image-generator" element={<ImageGenerator />} />
             <Route path="audio-studio" element={<AudioStudio />} />
             <Route path="transcript-studio" element={<TranscriptStudio />} />
+            <Route path="cartoon-studio" element={<CartoonStudio />} />
             <Route path="publish-hub" element={<PublishHub />} />
 
             {/* Integrations & Settings */}

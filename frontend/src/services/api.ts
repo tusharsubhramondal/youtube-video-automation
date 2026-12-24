@@ -703,5 +703,87 @@ export const publishHubService = {
   },
 };
 
+export interface CartoonProject {
+  id: string;
+  title: string;
+  format: 'short' | 'long';
+  channelName: string;
+  hookTitle: string;
+  hookSubtitle?: string;
+  endCardText?: string;
+  backgroundTheme: 'tea-stall' | 'neighborhood' | 'living-room' | 'campus' | 'park';
+  scriptText: string;
+  shotListApproved: boolean;
+  characters: any[];
+  shots: any[];
+  renderedVideoUrl?: string;
+  qaFrames?: { label: string; timestampSec: number; url: string }[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const cartoonStudioService = {
+  listProjects: async (): Promise<CartoonProject[]> => {
+    const res = await api.get('/cartoon-studio/projects');
+    return res.data.data;
+  },
+  saveProject: async (project: Partial<CartoonProject>): Promise<CartoonProject> => {
+    const res = await api.post('/cartoon-studio/projects', project);
+    return res.data.data;
+  },
+  deleteProject: async (id: string): Promise<void> => {
+    await api.delete(`/cartoon-studio/projects/${id}`);
+  },
+  parseScript: async (scriptText: string, channelName?: string) => {
+    const res = await api.post('/cartoon-studio/parse-script', { scriptText, channelName });
+    return res.data.data as {
+      shots: any[];
+      speakers: string[];
+      warnings: string[];
+      sfxLibrary: Record<string, string>;
+    };
+  },
+  uploadVoices: async (files: File[], shotIndex?: number) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append('files', f));
+    if (shotIndex !== undefined) fd.append('shotIndex', String(shotIndex));
+    const res = await api.post('/cartoon-studio/upload-voices', fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data.data as {
+      originalName: string;
+      shotIndex: number | null;
+      audioUrl: string;
+      durationSeconds: number;
+      volumeEnvelope: number[];
+    }[];
+  },
+  generateVoices: async (shots: any[], speakerVoices?: Record<string, string>) => {
+    const res = await api.post('/cartoon-studio/generate-voices', { shots, speakerVoices });
+    return res.data.data as {
+      id: string;
+      audioUrl: string;
+      durationSeconds: number;
+      volumeEnvelope: number[];
+    }[];
+  },
+  startRender: async (payload: any): Promise<{ jobId: string }> => {
+    const res = await api.post('/cartoon-studio/render', payload);
+    return res.data.data;
+  },
+  getRenderStatus: async (jobId: string) => {
+    const res = await api.get(`/cartoon-studio/render-status/${jobId}`);
+    return res.data.data as {
+      id: string;
+      status: 'bundling' | 'rendering' | 'extracting_qa' | 'completed' | 'failed';
+      progress: number;
+      message: string;
+      videoUrl?: string;
+      qaFrames?: { label: string; timestampSec: number; url: string }[];
+      error?: string;
+    };
+  },
+};
+
 export default api;
 
