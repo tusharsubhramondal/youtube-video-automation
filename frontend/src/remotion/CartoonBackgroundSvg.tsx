@@ -95,6 +95,30 @@ export const CartoonBackgroundSvg: React.FC<CartoonBackgroundSvgProps> = ({
       road: '#64748B',
       sidewalk: '#86EFAC',
     },
+    'haunted-house': {
+      skyTop: '#020617',
+      skyBottom: '#1E1B4B',
+      sunColor: '#E2E8F0',
+      bldg1: '#1E293B',
+      bldg2: '#0F172A',
+      bldg3: '#312E81',
+      shopAwning: '#4C1D95',
+      shopBody: '#1E1B4B',
+      road: '#0F172A',
+      sidewalk: '#334155',
+    },
+    'dark-forest': {
+      skyTop: '#090D16',
+      skyBottom: '#132A2E',
+      sunColor: '#CBD5E1',
+      bldg1: '#0F2922',
+      bldg2: '#064E3B',
+      bldg3: '#1E293B',
+      shopAwning: '#065F46',
+      shopBody: '#0F172A',
+      road: '#1E293B',
+      sidewalk: '#064E3B',
+    },
   };
 
   const p = palettes[theme] || palettes['tea-stall'];
@@ -173,11 +197,19 @@ export const CartoonBackgroundSvg: React.FC<CartoonBackgroundSvgProps> = ({
               textAnchor="middle"
               fontSize="28"
               fontWeight="700"
-              fill="#1E293B"
+              fill={theme === 'haunted-house' || theme === 'dark-forest' ? '#F8FAFC' : '#1E293B'}
               stroke="none"
               fontFamily="Noto Sans Bengali, sans-serif"
             >
-              {theme === 'tea-stall' ? 'আড্ডা চা ঘর' : theme === 'campus' ? 'ক্যাম্পাস ক্যাফে' : 'পাড়ার দোকান'}
+              {theme === 'tea-stall'
+                ? 'আড্ডা চা ঘর'
+                : theme === 'campus'
+                ? 'ক্যাম্পাস ক্যাফে'
+                : theme === 'haunted-house'
+                ? 'পুরোনো বাড়ি'
+                : theme === 'dark-forest'
+                ? 'ভুতুড়ে জঙ্গল'
+                : 'পাড়ার দোকান'}
             </text>
             {/* Shop counter */}
             <rect x="820" y="560" width="380" height="190" rx="6" fill="#D97706" />

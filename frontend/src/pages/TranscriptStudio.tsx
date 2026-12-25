@@ -1418,6 +1418,37 @@ export const TranscriptStudio: React.FC = () => {
                         </div>
                         <p className="text-xs text-white truncate">{sc.captionText}</p>
                       </div>
+                      <label
+                        title="Replace this scene image"
+                        className="cursor-pointer px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 shrink-0"
+                      >
+                        Replace
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f || !activeVideo) return;
+                            try {
+                              const updated = await transcriptStudioService.replaceSceneImage(
+                                activeVideo.id,
+                                sc.sceneNumber,
+                                f
+                              );
+                              setActiveVideo(updated);
+                              setHistory((prev) =>
+                                prev.map((h) => (h.id === updated.id ? updated : h))
+                              );
+                            } catch (err: any) {
+                              setErrorMsg(
+                                err?.response?.data?.error || 'Failed to replace scene image'
+                              );
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
                     </div>
                   ))}
                 </div>

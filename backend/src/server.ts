@@ -25,6 +25,7 @@ import transcriptStudioRoutes from './routes/transcript-studio.routes.js';
 import audioStudioRoutes from './routes/audio-studio.routes.js';
 import publishHubRoutes from './routes/publish-hub.routes.js';
 import cartoonStudioRoutes from './routes/cartoon-studio.routes.js';
+import documentaryStudioRoutes from './routes/documentary-studio.routes.js';
 
 // Fix for BigInt JSON serialization in Express/Prisma
 (BigInt.prototype as any).toJSON = function () {
@@ -67,6 +68,7 @@ app.use('/api/transcript-studio', transcriptStudioRoutes);
 app.use('/api/audio-studio', audioStudioRoutes);
 app.use('/api/publish-hub', publishHubRoutes);
 app.use('/api/cartoon-studio', cartoonStudioRoutes);
+app.use('/api/documentary-studio', documentaryStudioRoutes);
 app.use('/api/settings', settingsRoutes);
 
 // Error Handler Middleware

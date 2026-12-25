@@ -36,6 +36,8 @@ export interface CartoonShotDto {
   audioUrl?: string;
   sfx?: CartoonSfxType;
   sfxUrl?: string;
+  backgroundTheme?: string;
+  customBackgroundUrl?: string;
   volumeEnvelope?: number[];
 }
 
@@ -48,6 +50,9 @@ export interface CartoonProjectDto {
   hookSubtitle?: string;
   endCardText?: string;
   backgroundTheme: string;
+  customBackgroundUrl?: string;
+  effects?: { fog?: boolean; smoke?: boolean; darkNight?: boolean; fire?: boolean };
+  genre?: string;
   scriptText: string;
   shotListApproved: boolean;
   characters: any[];
@@ -74,14 +79,15 @@ let cachedServeUrl: string | null = null;
 function getCartoonStorage() {
   const uploadDir = path.join(config.storage.uploadDir, 'cartoon-studio');
   const voiceDir = path.join(uploadDir, 'voices');
+  const bgDir = path.join(uploadDir, 'backgrounds');
   const sfxDir = path.join(uploadDir, 'sfx');
   const renderDir = path.join(config.storage.renderDir, 'cartoon-studio');
   const projectsFile = path.join(uploadDir, 'projects.json');
 
-  for (const d of [uploadDir, voiceDir, sfxDir, renderDir]) {
+  for (const d of [uploadDir, voiceDir, bgDir, sfxDir, renderDir]) {
     if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
   }
-  return { uploadDir, voiceDir, sfxDir, renderDir, projectsFile };
+  return { uploadDir, voiceDir, bgDir, sfxDir, renderDir, projectsFile };
 }
 
 function readProjects(): CartoonProjectDto[] {
@@ -316,6 +322,9 @@ router.post('/projects', (req: Request, res: Response) => {
     hookSubtitle: body.hookSubtitle || '',
     endCardText: body.endCardText || 'ভিডিওটি ভালো লাগলে লাইক, কমেন্ট ও সাবস্ক্রাইব করুন!',
     backgroundTheme: body.backgroundTheme || 'tea-stall',
+    customBackgroundUrl: body.customBackgroundUrl,
+    effects: body.effects,
+    genre: body.genre,
     scriptText: body.scriptText || '',
     shotListApproved: Boolean(body.shotListApproved),
     characters: Array.isArray(body.characters) ? body.characters : [],
@@ -470,6 +479,33 @@ router.post('/parse-script', async (req: Request, res: Response, next: NextFunct
     next(err);
   }
 });
+
+// POST /api/cartoon-studio/upload-background
+router.post(
+  '/upload-background',
+  upload.single('file'),
+  (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const file = req.file;
+      if (!file) {
+        return res.status(400).json({ success: false, error: 'Background image file is required' });
+      }
+      const { bgDir } = getCartoonStorage();
+      const ext = path.extname(file.originalname) || '.png';
+      const safeName = `bg_${Date.now()}${ext}`;
+      const destPath = path.join(bgDir, safeName);
+      fs.renameSync(file.path, destPath);
+      res.json({
+        success: true,
+        data: {
+          backgroundUrl: `/uploads/cartoon-studio/backgrounds/${safeName}`,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 // POST /api/cartoon-studio/upload-voices
 router.post(

@@ -24,6 +24,7 @@ import { AudioStudio } from './pages/AudioStudio';
 import { TranscriptStudio } from './pages/TranscriptStudio';
 import { PublishHub } from './pages/PublishHub';
 import { CartoonStudio } from './pages/CartoonStudio';
+import { DocumentaryStudio } from './pages/DocumentaryStudio';
 
 export const App: React.FC = () => {
   return (
@@ -61,6 +62,7 @@ export const App: React.FC = () => {
             <Route path="audio-studio" element={<AudioStudio />} />
             <Route path="transcript-studio" element={<TranscriptStudio />} />
             <Route path="cartoon-studio" element={<CartoonStudio />} />
+            <Route path="documentary-studio" element={<DocumentaryStudio />} />
             <Route path="publish-hub" element={<PublishHub />} />
 
             {/* Integrations & Settings */}

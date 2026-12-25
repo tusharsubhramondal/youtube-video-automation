@@ -457,6 +457,19 @@ export const transcriptStudioService = {
     const res = await api.post(`/transcript-studio/${id}/remix-watermark`, payload);
     return res.data.data;
   },
+  replaceSceneImage: async (
+    id: string,
+    sceneNumber: number,
+    file: File
+  ): Promise<TranscriptVideoItem> => {
+    const fd = new FormData();
+    fd.append('sceneNumber', String(sceneNumber));
+    fd.append('image', file);
+    const res = await api.post(`/transcript-studio/${id}/replace-scene-image`, fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data.data;
+  },
   convertToVertical: async (
     id: string,
     payload?: {
@@ -711,7 +724,17 @@ export interface CartoonProject {
   hookTitle: string;
   hookSubtitle?: string;
   endCardText?: string;
-  backgroundTheme: 'tea-stall' | 'neighborhood' | 'living-room' | 'campus' | 'park';
+  backgroundTheme:
+    | 'tea-stall'
+    | 'neighborhood'
+    | 'living-room'
+    | 'campus'
+    | 'park'
+    | 'haunted-house'
+    | 'dark-forest';
+  customBackgroundUrl?: string;
+  effects?: { fog?: boolean; smoke?: boolean; darkNight?: boolean; fire?: boolean };
+  genre?: 'comedy' | 'horror' | 'mystery' | 'moral';
   scriptText: string;
   shotListApproved: boolean;
   characters: any[];
@@ -742,6 +765,14 @@ export const cartoonStudioService = {
       warnings: string[];
       sfxLibrary: Record<string, string>;
     };
+  },
+  uploadBackground: async (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await api.post('/cartoon-studio/upload-background', fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data.data as { backgroundUrl: string };
   },
   uploadVoices: async (files: File[], shotIndex?: number) => {
     const fd = new FormData();
@@ -780,6 +811,146 @@ export const cartoonStudioService = {
       message: string;
       videoUrl?: string;
       qaFrames?: { label: string; timestampSec: number; url: string }[];
+      error?: string;
+    };
+  },
+};
+
+export interface DocumentaryScene {
+  id: string;
+  sceneNumber: number;
+  narrationText: string;
+  calloutText: string;
+  brollQuery: string;
+  imagePrompt: string;
+  durationSeconds: number;
+  mediaType?: 'video' | 'image';
+  mediaUrl?: string;
+  sourceLabel?: string;
+  prevMedia?: {
+    mediaType?: 'video' | 'image';
+    mediaUrl?: string;
+    sourceLabel?: string;
+  };
+}
+
+export interface DocumentaryProject {
+  id: string;
+  title: string;
+  genre: 'historical' | 'mystery' | 'geopolitics' | 'true-crime';
+  aspectRatio: '16:9' | '9:16';
+  channelName: string;
+  scriptText: string;
+  narrationAudioUrl?: string;
+  narrationDurationSec?: number;
+  bgmUrl?: string;
+  bgmVolume: number;
+  scenes: DocumentaryScene[];
+  renderedVideoUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const documentaryStudioService = {
+  listProjects: async (): Promise<DocumentaryProject[]> => {
+    const res = await api.get('/documentary-studio/projects');
+    return res.data.data;
+  },
+  saveProject: async (project: Partial<DocumentaryProject>): Promise<DocumentaryProject> => {
+    const res = await api.post('/documentary-studio/projects', project);
+    return res.data.data;
+  },
+  deleteProject: async (id: string): Promise<void> => {
+    await api.delete(`/documentary-studio/projects/${id}`);
+  },
+  uploadAudio: async (file: File) => {
+    const fd = new FormData();
+    fd.append('audio', file);
+    const res = await api.post('/documentary-studio/upload-audio', fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data.data as { url: string; originalName: string; durationSeconds: number };
+  },
+  uploadSceneMedia: async (file: File) => {
+    const fd = new FormData();
+    fd.append('media', file);
+    const res = await api.post('/documentary-studio/upload-scene-media', fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data.data as {
+      mediaType: 'video' | 'image';
+      mediaUrl: string;
+      sourceLabel: string;
+    };
+  },
+  planScenes: async (payload: {
+    scriptText: string;
+    genre: DocumentaryProject['genre'];
+    audioDurationSec?: number;
+    targetSceneCount?: number;
+  }) => {
+    const res = await api.post('/documentary-studio/plan-scenes', payload);
+    return res.data.data as {
+      scenes: DocumentaryScene[];
+      hasPexelsKey: boolean;
+      hasPixabayKey: boolean;
+    };
+  },
+  autoFetchBroll: async (scenes: DocumentaryScene[], preferVideo = true) => {
+    const res = await api.post('/documentary-studio/auto-fetch-broll', { scenes, preferVideo });
+    return res.data.data as DocumentaryScene[];
+  },
+  fetchSceneBroll: async (
+    sceneNumber: number,
+    brollQuery: string,
+    preferVideo = true
+  ) => {
+    const res = await api.post('/documentary-studio/fetch-scene-broll', {
+      sceneNumber,
+      brollQuery,
+      preferVideo,
+    });
+    return res.data.data as {
+      mediaType: 'video' | 'image';
+      mediaUrl: string;
+      sourceLabel: string;
+    };
+  },
+  generateAiImages: async (scenes: DocumentaryScene[], aspectRatio: '16:9' | '9:16') => {
+    const res = await api.post('/documentary-studio/generate-ai-images', {
+      scenes,
+      aspectRatio,
+    });
+    return res.data.data as DocumentaryScene[];
+  },
+  generateSceneAiImage: async (
+    sceneNumber: number,
+    imagePrompt: string,
+    aspectRatio: '16:9' | '9:16'
+  ) => {
+    const res = await api.post('/documentary-studio/generate-scene-ai', {
+      sceneNumber,
+      imagePrompt,
+      aspectRatio,
+    });
+    return res.data.data as {
+      mediaType: 'image';
+      mediaUrl: string;
+      sourceLabel: string;
+    };
+  },
+  startRender: async (payload: Partial<DocumentaryProject>): Promise<{ jobId: string }> => {
+    const res = await api.post('/documentary-studio/render', payload);
+    return res.data.data;
+  },
+  getRenderStatus: async (jobId: string) => {
+    const res = await api.get(`/documentary-studio/render-status/${jobId}`);
+    return res.data.data as {
+      id: string;
+      status: 'preparing' | 'rendering_scenes' | 'concatenating' | 'completed' | 'failed';
+      progress: number;
+      message: string;
+      videoUrl?: string;
       error?: string;
     };
   },

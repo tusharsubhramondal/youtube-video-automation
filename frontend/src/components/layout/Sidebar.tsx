@@ -22,6 +22,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clapperboard,
+  Globe,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 
@@ -65,6 +66,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentProjectId }) => {
     { label: 'Audio Studio', path: '/audio-studio', icon: Scissors, badge: 'FREE' },
     { label: 'Transcript Video', path: '/transcript-studio', icon: FileText },
     { label: 'Cartoon Studio', path: '/cartoon-studio', icon: Clapperboard, badge: 'NEW' },
+    { label: 'Documentary Studio', path: '/documentary-studio', icon: Globe, badge: 'PRO' },
     { label: 'Publish Hub', path: '/publish-hub', icon: Send, badge: 'FB+IG+YT' },
     {
       label: 'AI Agent Monitor',

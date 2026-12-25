@@ -13,12 +13,16 @@ export type CartoonCamera = 'wide' | 'medium' | 'close';
 
 export type CartoonSfxType = 'none' | 'pop' | 'whoosh' | 'boing' | 'chime' | 'sting';
 
+export type CartoonGenre = 'comedy' | 'horror' | 'mystery' | 'moral';
+
 export type CartoonBackgroundTheme =
   | 'tea-stall'
   | 'neighborhood'
   | 'living-room'
   | 'campus'
-  | 'park';
+  | 'park'
+  | 'haunted-house'
+  | 'dark-forest';
 
 export type CartoonHairStyle = 'short' | 'curly' | 'bun' | 'spiky' | 'bob' | 'bald';
 
@@ -48,17 +52,31 @@ export interface CartoonShot {
   audioUrl?: string;
   sfx?: CartoonSfxType;
   sfxUrl?: string;
+  /** Optional per-shot background override (falls back to project background) */
+  backgroundTheme?: CartoonBackgroundTheme;
+  /** Optional per-shot custom background image override */
+  customBackgroundUrl?: string;
   /** Per-frame RMS amplitude (0..1) at 30fps for deterministic lip-sync */
   volumeEnvelope?: number[];
 }
 
+export interface CartoonEffects {
+  fog?: boolean;
+  smoke?: boolean;
+  darkNight?: boolean;
+  fire?: boolean;
+}
+
 export interface CartoonCompositionProps {
   format: CartoonFormat;
+  genre?: CartoonGenre;
   channelName: string;
   hookTitle: string;
   hookSubtitle?: string;
   endCardText?: string;
   backgroundTheme: CartoonBackgroundTheme;
+  customBackgroundUrl?: string;
+  effects?: CartoonEffects;
   characters: CartoonCharacterRig[];
   shots: CartoonShot[];
   fps: number;

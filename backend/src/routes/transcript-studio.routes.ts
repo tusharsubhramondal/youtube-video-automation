@@ -963,9 +963,10 @@ export async function buildCombinedMainAndOutroAudio(params: {
       }
       const lowpass = hasCustomBgm ? '' : ',lowpass=f=480';
       cmd = cmd.complexFilter([
-        '[0:a]volume=1.0,apad[v]',
-        `[1:a]volume=${safeVol}${lowpass},afade=t=in:st=0:d=0.4,afade=t=out:st=${mainFadeOut}:d=0.55[b]`,
-        '[v][b]amix=inputs=2:duration=first:dropout_transition=2[aout]',
+        '[0:a]volume=1.0,apad,asplit=2[vo_main][vo_sc]',
+        `[1:a]volume=${(safeVol * 1.35).toFixed(3)}${lowpass},afade=t=in:st=0:d=0.4,afade=t=out:st=${mainFadeOut}:d=0.55[bgm_raw]`,
+        '[bgm_raw][vo_sc]sidechaincompress=threshold=0.03:ratio=4:attack=80:release=450[bgm_ducked]',
+        '[vo_main][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2[aout]',
       ]);
       cmd = cmd.outputOptions(['-map', '[aout]']);
     } else if (hasCustomBgm) {
@@ -1231,6 +1232,7 @@ export function stitchTranscriptVideo(params: {
               ? ['eq=contrast=1.08:saturation=0.88:brightness=-0.02', 'vignette=angle=PI/4']
               : []),
             ...(particle === 'fog' ? ['vignette=angle=PI/4', 'eq=contrast=1.05:brightness=-0.03'] : []),
+            'noise=alls=4:allf=t+u',
             'format=yuv420p',
             'setsar=1',
           ];
@@ -3520,6 +3522,113 @@ router.post('/:id/social-metadata', async (req: Request, res: Response, next: Ne
     next(err);
   }
 });
+
+router.post(
+  '/:id/replace-scene-image',
+  upload.single('image'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { id } = req.params;
+      const sceneNumber = Number(req.body?.sceneNumber);
+      const file = req.file;
+
+      if (!file) {
+        return res.status(400).json({ success: false, error: 'Image file is required' });
+      }
+      if (!Number.isFinite(sceneNumber) || sceneNumber < 1) {
+        return res.status(400).json({ success: false, error: 'Valid sceneNumber is required' });
+      }
+
+      const history = readHistory();
+      const targetIdx = history.findIndex((h) => h.id === id);
+      if (targetIdx === -1) {
+        return res.status(404).json({ success: false, error: 'Video not found' });
+      }
+
+      const target = history[targetIdx];
+      const sceneIdx = target.scenes.findIndex((s) => s.sceneNumber === sceneNumber);
+      if (sceneIdx === -1) {
+        return res.status(404).json({ success: false, error: `Scene ${sceneNumber} not found` });
+      }
+
+      const safeId = path.basename(id);
+      const { dir } = getStoragePaths();
+      const jobDir = path.join(dir, safeId);
+      const videoPath = resolveCurrentVideoPath(target, jobDir, safeId);
+
+      if (!fs.existsSync(videoPath)) {
+        return res.status(404).json({ success: false, error: 'Rendered MP4 file not found on disk' });
+      }
+
+      const ext = path.extname(file.originalname) || '.png';
+      const imgFilename = `scene_${sceneNumber}_custom_${Date.now()}${ext}`;
+      const imgDest = path.join(jobDir, imgFilename);
+      fs.renameSync(file.path, imgDest);
+      const newImageUrl = `/uploads/transcript-studio/${safeId}/${imgFilename}`;
+
+      // Calculate exact [startTime, endTime] for this scene
+      let startTime = 0;
+      for (let i = 0; i < sceneIdx; i++) {
+        startTime += Math.max(0.5, Number(target.scenes[i].durationSeconds) || 0);
+      }
+      const dur = Math.max(0.5, Number(target.scenes[sceneIdx].durationSeconds) || 3);
+      const endTime = startTime + dur;
+
+      // Render a Ken-Burns clip of the replacement image and overlay it during [startTime, endTime]
+      const tempOutPath = path.join(jobDir, `scene_rep_${Date.now()}.mp4`);
+      const w = target.width || 1280;
+      const h = target.height || 720;
+
+      await new Promise<void>((resolve, reject) => {
+        ffmpeg()
+          .input(videoPath)
+          .input(imgDest)
+          .inputOptions(['-loop 1'])
+          .complexFilter([
+            `[1:v]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1[bg]`,
+            `[0:v][bg]overlay=0:0:enable='between(t,${startTime.toFixed(2)},${endTime.toFixed(2)})'[outv]`,
+          ])
+          .outputOptions([
+            '-map',
+            '[outv]',
+            '-map',
+            '0:a?',
+            '-c:v',
+            'libx264',
+            '-preset',
+            'fast',
+            '-crf',
+            '20',
+            '-c:a',
+            'copy',
+            '-shortest',
+            '-movflags',
+            '+faststart',
+          ])
+          .output(tempOutPath)
+          .on('end', () => resolve())
+          .on('error', (err) => reject(err))
+          .run();
+      });
+
+      const updatedVideoUrl = await commitUpdatedVideoFile(tempOutPath, videoPath, jobDir, safeId);
+      const updatedScenes = target.scenes.map((s, i) =>
+        i === sceneIdx ? { ...s, imageUrl: newImageUrl } : s
+      );
+      const updatedItem: TranscriptVideoItem = {
+        ...target,
+        scenes: updatedScenes,
+        videoUrl: updatedVideoUrl,
+      };
+      history[targetIdx] = updatedItem;
+      writeHistory(history);
+
+      res.json({ success: true, data: updatedItem });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 router.delete('/:id', (req: Request, res: Response, next: NextFunction) => {
   try {

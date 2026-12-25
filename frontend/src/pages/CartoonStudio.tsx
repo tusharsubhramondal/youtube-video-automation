@@ -23,8 +23,10 @@ import {
   CartoonCamera,
   CartoonCharacterRig,
   CartoonCompositionProps,
+  CartoonEffects,
   CartoonExpression,
   CartoonFormat,
+  CartoonGenre,
   CartoonHairStyle,
   CartoonSfxType,
   CartoonShot,
@@ -103,6 +105,20 @@ const BG_THEMES: { id: CartoonBackgroundTheme; label: string }[] = [
   { id: 'living-room', label: 'Living Room (ঘর)' },
   { id: 'campus', label: 'Campus Courtyard' },
   { id: 'park', label: 'Park (পার্ক)' },
+  { id: 'haunted-house', label: 'Haunted House (ভূতের বাড়ি)' },
+  { id: 'dark-forest', label: 'Dark Forest (ভুতুড়ে জঙ্গল)' },
+];
+
+const GENRE_PRESETS: {
+  id: CartoonGenre;
+  label: string;
+  defaultBg: CartoonBackgroundTheme;
+  defaultHookSub: string;
+}[] = [
+  { id: 'comedy', label: 'Comedy / আড্ডা (রঙিনটুন)', defaultBg: 'tea-stall', defaultHookSub: 'শেষ পর্যন্ত দেখুন 😂' },
+  { id: 'horror', label: 'Horror / ভূতের গল্প (Antaral / ফিসফিস)', defaultBg: 'haunted-house', defaultHookSub: 'রাতের অন্ধকারে কী ঘটলো? 👻' },
+  { id: 'mystery', label: 'Mystery / রহস্য গল্প', defaultBg: 'dark-forest', defaultHookSub: 'রহস্য উন্মোচন 🔍' },
+  { id: 'moral', label: 'Moral / শিক্ষামূলক গল্প', defaultBg: 'neighborhood', defaultHookSub: 'দারুণ শিক্ষণীয় গল্প ✨' },
 ];
 
 const BENGALI_VOICES = [
@@ -119,6 +135,7 @@ export const CartoonStudio: React.FC = () => {
   const [projectId, setProjectId] = useState<string>('');
   const [title, setTitle] = useState('চায়ের দোকানে মজার আড্ডা');
   const [format, setFormat] = useState<CartoonFormat>('short');
+  const [genre, setGenre] = useState<CartoonGenre>('comedy');
   const [channelPreset, setChannelPreset] = useState<ChannelPresetId>('rongintoon');
   const [channelName, setChannelName] = useState('রঙিনটুন (@RonginToonOfficial)');
   const [hookTitle, setHookTitle] = useState('চায়ের দোকানে ভয়াবহ কাণ্ড!');
@@ -128,6 +145,15 @@ export const CartoonStudio: React.FC = () => {
   );
   const [backgroundTheme, setBackgroundTheme] =
     useState<CartoonBackgroundTheme>('tea-stall');
+  const [customBackgroundUrl, setCustomBackgroundUrl] = useState<string>('');
+  const [effects, setEffects] = useState<CartoonEffects>({
+    fog: false,
+    smoke: false,
+    darkNight: false,
+    fire: false,
+  });
+  const [isUploadingBg, setIsUploadingBg] = useState(false);
+  const bgFileInputRef = useRef<HTMLInputElement | null>(null);
   const [scriptText, setScriptText] = useState(DEFAULT_SCRIPT);
   const [characters, setCharacters] = useState<CartoonCharacterRig[]>(DEFAULT_CHARACTERS);
   const [shots, setShots] = useState<CartoonShot[]>([]);
@@ -337,6 +363,9 @@ export const CartoonStudio: React.FC = () => {
         hookSubtitle,
         endCardText,
         backgroundTheme,
+        customBackgroundUrl: customBackgroundUrl || undefined,
+        effects,
+        genre,
         scriptText,
         shotListApproved,
         characters,
@@ -365,12 +394,37 @@ export const CartoonStudio: React.FC = () => {
     setHookSubtitle(p.hookSubtitle || '');
     setEndCardText(p.endCardText || '');
     setBackgroundTheme(p.backgroundTheme);
+    setCustomBackgroundUrl(p.customBackgroundUrl || '');
+    setEffects(p.effects || { fog: false, smoke: false, darkNight: false, fire: false });
+    if (p.genre) setGenre(p.genre);
     setScriptText(p.scriptText);
     setShotListApproved(p.shotListApproved);
     setCharacters(p.characters || DEFAULT_CHARACTERS);
     setShots(p.shots || []);
     setRenderedVideoUrl(p.renderedVideoUrl || null);
     setQaFrames(p.qaFrames || []);
+  };
+
+  const handleAddCharacter = () => {
+    const idx = characters.length;
+    const colors = ['#8B5CF6', '#EC4899', '#14B8A6', '#F59E0B', '#EF4444'];
+    setCharacters((prev) => [
+      ...prev,
+      {
+        id: `char-${Date.now()}-${idx}`,
+        name: `চরিত্র ${idx + 1}`,
+        role: 'friend',
+        skinColor: idx % 2 === 0 ? '#F3C6A5' : '#E2B49A',
+        hairColor: '#1E293B',
+        hairStyle: HAIR_STYLES[idx % HAIR_STYLES.length],
+        shirtColor: colors[idx % colors.length],
+        accentColor: '#F97316',
+        glasses: false,
+        mustache: false,
+        side: idx % 2 === 0 ? 'left' : 'right',
+        voiceStyle: idx % 2 === 0 ? 'bn-BD-PradeepNeural' : 'bn-BD-NabanitaNeural',
+      },
+    ]);
   };
 
   const handleStartRender = async () => {
@@ -389,11 +443,14 @@ export const CartoonStudio: React.FC = () => {
       const { jobId } = await cartoonStudioService.startRender({
         projectId: projectId || `cartoon_${Date.now()}`,
         format,
+        genre,
         channelName,
         hookTitle,
         hookSubtitle,
         endCardText,
         backgroundTheme,
+        customBackgroundUrl: customBackgroundUrl || undefined,
+        effects,
         characters,
         shots,
       });
@@ -407,11 +464,14 @@ export const CartoonStudio: React.FC = () => {
   const compositionProps: CartoonCompositionProps = useMemo(
     () => ({
       format,
+      genre,
       channelName,
       hookTitle,
       hookSubtitle,
       endCardText,
       backgroundTheme,
+      customBackgroundUrl: customBackgroundUrl || undefined,
+      effects,
       characters,
       shots,
       fps: 30,
@@ -420,11 +480,14 @@ export const CartoonStudio: React.FC = () => {
     }),
     [
       format,
+      genre,
       channelName,
       hookTitle,
       hookSubtitle,
       endCardText,
       backgroundTheme,
+      customBackgroundUrl,
+      effects,
       characters,
       shots,
     ]
@@ -600,6 +663,30 @@ export const CartoonStudio: React.FC = () => {
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-400 mb-1">
+                  Cartoon Type / Skill Genre
+                </label>
+                <select
+                  value={genre}
+                  onChange={(e) => {
+                    const g = e.target.value as CartoonGenre;
+                    setGenre(g);
+                    const preset = GENRE_PRESETS.find((x) => x.id === g);
+                    if (preset) {
+                      setBackgroundTheme(preset.defaultBg);
+                      setHookSubtitle(preset.defaultHookSub);
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-sm text-white"
+                >
+                  {GENRE_PRESETS.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">
                   Layered SVG Background
                 </label>
                 <select
@@ -613,6 +700,86 @@ export const CartoonStudio: React.FC = () => {
                     </option>
                   ))}
                 </select>
+              </div>
+            </div>
+
+            {/* Custom Background Image & Atmospheric Effects (কুয়াশা, ধোঁয়া, গভীর রাত, আগুন) */}
+            <div className="mb-4 p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-300">
+                  Custom Background Image & Atmosphere Effects
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={bgFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setIsUploadingBg(true);
+                      try {
+                        const res = await cartoonStudioService.uploadBackground(file);
+                        setCustomBackgroundUrl(res.backgroundUrl);
+                      } catch (err: any) {
+                        setErrorMsg(err?.response?.data?.error || 'Background upload failed');
+                      } finally {
+                        setIsUploadingBg(false);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                  <button
+                    onClick={() => bgFileInputRef.current?.click()}
+                    disabled={isUploadingBg}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white flex items-center gap-1.5"
+                  >
+                    {isUploadingBg ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ImageIcon className="w-3.5 h-3.5 text-orange-400" />
+                    )}
+                    {customBackgroundUrl ? 'Change BG Image' : 'Upload BG Image'}
+                  </button>
+                  {customBackgroundUrl && (
+                    <button
+                      onClick={() => setCustomBackgroundUrl('')}
+                      className="px-2 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-xs text-rose-300"
+                    >
+                      Use SVG BG
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                {(
+                  [
+                    { key: 'fog', label: '🌫️ কুয়াশা (Fog)' },
+                    { key: 'smoke', label: '💨 ধোঁয়া (Smoke)' },
+                    { key: 'darkNight', label: '🌙 গভীর রাত (Dark Night)' },
+                    { key: 'fire', label: '🔥 আগুন (Fire)' },
+                  ] as const
+                ).map((fx) => {
+                  const active = Boolean(effects[fx.key]);
+                  return (
+                    <button
+                      key={fx.key}
+                      type="button"
+                      onClick={() =>
+                        setEffects((prev) => ({ ...prev, [fx.key]: !prev[fx.key] }))
+                      }
+                      className={`px-3 py-1.5 rounded-lg border font-medium transition-all ${
+                        active
+                          ? 'bg-orange-500/20 border-orange-500 text-orange-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {fx.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -790,6 +957,59 @@ export const CartoonStudio: React.FC = () => {
                           ))}
                         </select>
 
+                        <select
+                          value={shot.backgroundTheme || ''}
+                          onChange={(e) => {
+                            const val = e.target.value as CartoonBackgroundTheme | '';
+                            setShots((prev) =>
+                              prev.map((s, i) =>
+                                i === idx
+                                  ? { ...s, backgroundTheme: val || undefined }
+                                  : s
+                              )
+                            );
+                          }}
+                          title="Scene-wise background override"
+                          className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-xs text-emerald-300"
+                        >
+                          <option value="">bg: default</option>
+                          {BG_THEMES.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              bg: {t.id}
+                            </option>
+                          ))}
+                        </select>
+
+                        <label
+                          title="Upload scene-specific background image"
+                          className="cursor-pointer px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
+                          <span>{shot.customBackgroundUrl ? 'BG ✓' : 'BG Img'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const f = e.target.files?.[0];
+                              if (!f) return;
+                              try {
+                                const res = await cartoonStudioService.uploadBackground(f);
+                                setShots((prev) =>
+                                  prev.map((s, i) =>
+                                    i === idx
+                                      ? { ...s, customBackgroundUrl: res.backgroundUrl }
+                                      : s
+                                  )
+                                );
+                              } catch (err: any) {
+                                setErrorMsg(err?.response?.data?.error || 'Scene BG upload failed');
+                              }
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+
                         <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded px-2 py-1">
                           <input
                             type="number"
@@ -842,9 +1062,14 @@ export const CartoonStudio: React.FC = () => {
 
           {/* 3. Original Flat-Vector SVG Characters */}
           <Card>
-            <h2 className="text-base font-semibold text-white mb-4">
-              3. Original Flat-Vector Characters (SVG Parts)
-            </h2>
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <h2 className="text-base font-semibold text-white">
+                3. Original Flat-Vector Characters ({characters.length} Cast)
+              </h2>
+              <Button variant="secondary" onClick={handleAddCharacter}>
+                + Add Character
+              </Button>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {characters.map((char, cIdx) => (
                 <div
@@ -864,16 +1089,29 @@ export const CartoonStudio: React.FC = () => {
                   </div>
 
                   <div className="flex-1 space-y-2 text-xs">
-                    <input
-                      value={char.name}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setCharacters((prev) =>
-                          prev.map((c, i) => (i === cIdx ? { ...c, name: val } : c))
-                        );
-                      }}
-                      className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-800 text-white font-semibold"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        value={char.name}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCharacters((prev) =>
+                            prev.map((c, i) => (i === cIdx ? { ...c, name: val } : c))
+                          );
+                        }}
+                        className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-800 text-white font-semibold"
+                      />
+                      {characters.length > 1 && (
+                        <button
+                          onClick={() =>
+                            setCharacters((prev) => prev.filter((_, i) => i !== cIdx))
+                          }
+                          title="Remove character"
+                          className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                     <div className="grid grid-cols-2 gap-1.5">
                       <select
                         value={char.hairStyle}

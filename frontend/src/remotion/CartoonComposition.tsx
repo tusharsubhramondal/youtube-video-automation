@@ -15,6 +15,7 @@ import {
   getFormatDimensions,
 } from './types';
 import { CartoonBackgroundSvg } from './CartoonBackgroundSvg';
+import { CartoonAtmosphereSvg } from './CartoonAtmosphereSvg';
 import { CartoonCharacterSvg } from './CartoonCharacterSvg';
 import { CartoonCaptionBox } from './CartoonCaptionBox';
 
@@ -183,9 +184,22 @@ const ShotScene: React.FC<{
   durationInFrames: number;
   characters: CartoonCharacterRig[];
   backgroundTheme: CartoonCompositionProps['backgroundTheme'];
+  customBackgroundUrl?: string;
+  effects?: CartoonCompositionProps['effects'];
+  genre?: CartoonCompositionProps['genre'];
   format: 'short' | 'long';
   assetBaseUrl?: string;
-}> = ({ shot, durationInFrames, characters, backgroundTheme, format, assetBaseUrl }) => {
+}> = ({
+  shot,
+  durationInFrames,
+  characters,
+  backgroundTheme,
+  customBackgroundUrl,
+  effects,
+  genre = 'comedy',
+  format,
+  assetBaseUrl,
+}) => {
   const localFrame = useCurrentFrame();
   const { width, height } = getFormatDimensions(format);
   const isShort = format === 'short';
@@ -199,6 +213,21 @@ const ShotScene: React.FC<{
     characters.findIndex((c) => c.name.trim().toLowerCase() === speakerNorm)
   );
   const activeChar = characters[activeCharIndex] || characters[0];
+
+  // Ensure active speaker is always included on stage (even when cast has > 3 characters)
+  const visibleCharacters = useMemo(() => {
+    if (characters.length <= 3) return characters;
+    const picked = [activeChar];
+    for (const c of characters) {
+      if (picked.length >= 3) break;
+      if (c.id !== activeChar?.id) picked.push(c);
+    }
+    return picked;
+  }, [characters, activeChar]);
+  const visibleActiveIndex = Math.max(
+    0,
+    visibleCharacters.findIndex((c) => c.id === activeChar?.id)
+  );
 
   // Camera zoom & pan based on shot.camera ('wide' | 'medium' | 'close') + slow zoom
   const baseCameraZoom =
@@ -231,6 +260,9 @@ const ShotScene: React.FC<{
 
   const voiceSrc = resolveMediaUrl(shot.audioUrl, assetBaseUrl);
   const sfxSrc = resolveMediaUrl(shot.sfxUrl, assetBaseUrl);
+  const effectiveTheme = shot.backgroundTheme || backgroundTheme;
+  const effectiveCustomBg = shot.customBackgroundUrl || customBackgroundUrl;
+  const customBgSrc = resolveMediaUrl(effectiveCustomBg, assetBaseUrl);
 
   return (
     <AbsoluteFill style={{ overflow: 'hidden', backgroundColor: '#0F172A' }}>
@@ -247,13 +279,27 @@ const ShotScene: React.FC<{
           transformOrigin: 'center center',
         }}
       >
-        {/* Layered SVG Background */}
-        <CartoonBackgroundSvg
-          theme={backgroundTheme}
-          width={width}
-          height={height}
-          frame={localFrame + shot.index * 30}
-        />
+        {/* Layered SVG Background or Custom Background Image */}
+        {customBgSrc ? (
+          <img
+            src={customBgSrc}
+            alt="Custom Background"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+            }}
+          />
+        ) : (
+          <CartoonBackgroundSvg
+            theme={effectiveTheme}
+            width={width}
+            height={height}
+            frame={localFrame + shot.index * 30}
+          />
+        )}
 
         {/* Characters Stage */}
         <div
@@ -268,8 +314,8 @@ const ShotScene: React.FC<{
             gap: isShort ? 40 : 180,
           }}
         >
-          {characters.slice(0, 3).map((char, idx) => {
-            const isSpeaking = idx === activeCharIndex;
+          {visibleCharacters.map((char, idx) => {
+            const isSpeaking = idx === visibleActiveIndex;
             const charScale = isShort ? 1.55 : 1.45;
             return (
               <div
@@ -294,6 +340,29 @@ const ShotScene: React.FC<{
           })}
         </div>
       </div>
+
+      {/* Atmospheric Effects (Fog, Smoke, Dark Night, Fire) */}
+      <CartoonAtmosphereSvg
+        effects={effects}
+        width={width}
+        height={height}
+        frame={localFrame + shot.index * 30}
+      />
+
+      {/* Horror / Mystery atmospheric vignette */}
+      {(genre === 'horror' || genre === 'mystery') && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background:
+              genre === 'horror'
+                ? 'radial-gradient(circle, transparent 42%, rgba(2, 6, 23, 0.72) 100%)'
+                : 'radial-gradient(circle, transparent 50%, rgba(15, 23, 42, 0.55) 100%)',
+            pointerEvents: 'none',
+          }}
+        />
+      )}
 
       {/* Rounded Cream Box Captions with Noto Sans Bengali + Orange Word Highlight */}
       <CartoonCaptionBox
@@ -329,11 +398,14 @@ const ShotScene: React.FC<{
 export const CartoonComposition: React.FC<CartoonCompositionProps> = (props) => {
   const {
     format,
+    genre = 'comedy',
     channelName,
     hookTitle,
     hookSubtitle,
     endCardText,
     backgroundTheme,
+    customBackgroundUrl,
+    effects,
     characters,
     shots,
     fps = 30,
@@ -380,6 +452,9 @@ export const CartoonComposition: React.FC<CartoonCompositionProps> = (props) => 
             durationInFrames={dur}
             characters={characters}
             backgroundTheme={backgroundTheme}
+            customBackgroundUrl={customBackgroundUrl}
+            effects={effects}
+            genre={genre}
             format={format}
             assetBaseUrl={assetBaseUrl}
           />
