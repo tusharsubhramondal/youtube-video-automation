@@ -5,6 +5,7 @@ import { getLLMProvider } from '../providers/llm/index.js';
 import { getImageProvider } from '../providers/image/index.js';
 import { CloudflareImageProvider } from '../providers/image/cloudflare.image.provider.js';
 import { EdgeTTSProvider } from '../providers/tts/edge.tts.provider.js';
+import { GeminiTTSProvider } from '../providers/tts/gemini.tts.provider.js';
 import { ffmpeg } from '../services/ffmpeg.service.js';
 import { upload, videoUpload } from '../middlewares/upload.middleware.js';
 import { config } from '../config/index.js';
@@ -23,6 +24,7 @@ import {
 const router = Router();
 const cloudflareImageProvider = new CloudflareImageProvider();
 const edgeTtsProvider = new EdgeTTSProvider();
+const geminiTtsProvider = new GeminiTTSProvider();
 const MAX_STUDIO_SCENES = 45;
 
 export interface TranscriptSceneItem {
@@ -828,12 +830,35 @@ async function synthesizeAlignedVoiceover(params: {
     const mp3Path = path.join(jobDir, `voice_${i + 1}.mp3`);
     const wavPath = path.join(jobDir, `voice_${i + 1}.wav`);
 
-    const ttsRes = await edgeTtsProvider.generateSpeech({
-      text: scenes[i].captionText,
-      voiceStyle: voiceStyle || defaultVoice,
-      language: detectedLang,
-      outputPath: mp3Path,
-    });
+    const effectiveVoice = voiceStyle || defaultVoice;
+    let ttsRes;
+    if (effectiveVoice.startsWith('gemini:')) {
+      try {
+        ttsRes = await geminiTtsProvider.generateSpeech({
+          text: scenes[i].captionText,
+          voiceStyle: effectiveVoice,
+          language: detectedLang,
+          outputPath: mp3Path,
+        });
+      } catch (gemErr: any) {
+        logger.warn(
+          `[TranscriptStudio] Gemini TTS failed (${gemErr?.message}), falling back to EdgeTTS...`
+        );
+        ttsRes = await edgeTtsProvider.generateSpeech({
+          text: scenes[i].captionText,
+          voiceStyle: defaultVoice,
+          language: detectedLang,
+          outputPath: mp3Path,
+        });
+      }
+    } else {
+      ttsRes = await edgeTtsProvider.generateSpeech({
+        text: scenes[i].captionText,
+        voiceStyle: effectiveVoice,
+        language: detectedLang,
+        outputPath: mp3Path,
+      });
+    }
 
     const probedDur = await probeMediaDuration(ttsRes.localPath);
     const actualDur = Math.max(2.0, Number(((probedDur || ttsRes.durationSeconds) + 0.35).toFixed(2)));

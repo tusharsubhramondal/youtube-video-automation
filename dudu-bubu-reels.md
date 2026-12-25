@@ -2,106 +2,43 @@
 
 **Format:** Vertical `9:16` | **Duration:** `8–10 seconds` (1 single prompt per clip) | **Dialogue:** None (Visual Comedy — works globally) | **On-Screen Hook included in top safe zone; no watermark or extra text**
 
----
 
-
-## 1. The 5-More-Minutes Alarm Battle ⏰
-
-**Style / Vibe:** Morning couple comedy • Cute cozy animation
-
-### Google AI Flow Prompt (`9:16` • ~8–10 Seconds • With On-Screen Hook)
-```text
-Vertical 9:16 3D cute chubby chibi animated style featuring Dudu (round brown bear) and Bubu (round white panda with black ears and eye patches) in a warm sunlit cozy bedroom. Clean rounded white top safe-zone banner with bold dark text reading "Wait for the coffee trick! ⏰😂". Beat 1 (0-3s): An alarm clock bounces ringing violently on the bedside table; sleepy Dudu blindly slaps it down and pulls the blanket tight over his head. Beat 2 (3-7s): Tiny Bubu sits up annoyed with messy hair, tries tugging the blanket off while Dudu rolls tightly like a giant burrito refusing to wake up. Beat 3 (7-10s): Bubu mischievously holds a tiny steaming coffee mug under Dudu's nose; Dudu sniffs once, pops straight upright with giant sparkling eyes like a rocket. Expressive cartoon physics, zero dialogue, playful comedy sound design, no watermark or extra text.
-```
-
-- **Short Title (YT Shorts / FB):** `Only coffee can wake him up! ⏰☕ #shorts`
-- **FB / IG Caption + Hashtags (Max 5):**
-```text
-Every morning routine with your sleepy partner! ⏰😴 Tag who hits snooze 10 times! 😂
-
-#DuduBubu #MorningComedy #CoupleGoals #FunnyReels #Shorts
-```
-- **Facebook `Add topics`:** `Comedy` / `Couples` / `Animation`
+## 4. "It's Not Even Spicy!" 🔥
+- **On-Screen Hook (Top Safe Zone):** `When he acts tough with spicy food 🌶️`
+- **Video Prompt (9:16, 8–10s):**
+  > Cute 3D cartoon brown bear (Dudu) flexing his tiny muscles confidently in front of a steaming red bowl of super spicy noodles while white bear (Bubu) watches nervously. Dudu takes one big slurp, freezes for one second, turns bright tomato-red, steam shoots out of both ears like a train whistle, and he breathes a tiny cartoon flame! In panic, he grabs Bubu's giant iced boba milk tea and chugs it in one gulp while Bubu stares in disbelief. Vertical 9:16, vibrant 3D cartoon, no watermark, no dialogue.
+- **Caption:** `Instant regret in 3... 2... 1... 🌶️😭` `#dudububu #spicychallenge #comedy #cute`
 
 ---
 
-
-## 2. The "I'm Not Hungry" Fry Tax 🍟
-
-**Style / Vibe:** Couple food comedy • Cute chibi animation
-
-### Google AI Flow Prompt (`9:16` • ~8–10 Seconds • With On-Screen Hook)
-```text
-Vertical 9:16 3D cute chubby chibi animated style featuring Dudu (round brown bear) and Bubu (round white panda with black ears and eye patches) sitting at a cozy wooden cafe table. Clean rounded white top safe-zone banner with bold dark text reading "She said she wasn't hungry! 🍟😂". Beat 1 (0-3s): Bubu shakes her head firmly waving both tiny paws "no" while Dudu happily holds a giant overflowing box of golden french fries. Beat 2 (3-7s): Dudu looks away for one second to sip his soda; Bubu's eyes turn huge and sparkly as she ninja-grabs half the fries in slow-motion blur. Beat 3 (7-10s): Dudu turns back to find only one tiny fry left while Bubu innocently whistles with chubby cheeks stuffed full of fries. Expressive cartoon physics, zero dialogue, playful comedy sound design, no watermark or extra text.
-```
-
-- **Short Title (YT Shorts / FB):** `She said she wasn't hungry! 🍟👀 #shorts`
-- **FB / IG Caption + Hashtags (Max 5):**
-```text
-When your partner says "just one bite" and eats the whole box! 🍟😂 Tag your fry thief!
-
-#DuduBubu #CoupleComedy #FoodieCouples #FunnyReels #Shorts
-```
-- **Facebook `Add topics`:** `Comedy` / `Couples` / `Animation`
+## 5. The Tiny Spider Hero 🕷️
+- **On-Screen Hook (Top Safe Zone):** `Protect me, big strong bear! 💪`
+- **Video Prompt (9:16, 8–10s):**
+  > Cute 3D cartoon brown bear (Dudu) puffing his chest proudly in a cozy living room, holding a tiny broom like a knight's sword to look brave. Suddenly a microscopic 1-centimeter cute cartoon spider drops on a thread right in front of his nose. Dudu's eyes pop out wide, he shrieks silently and leaps directly into white bear (Bubu)'s arms like a scared baby! Bubu effortlessly catches him with one hand and gently blows the tiny spider away with a calm deadpan face. Vertical 9:16, smooth 3D animation, no watermark, no dialogue.
+- **Caption:** `My brave protector everyone 😂🕷️` `#dudububu #couplehumor #reelsinstagram #funny`
 
 ---
 
-## 3. The Midnight Blanket Burrito War 🛌
-
-**Style / Vibe:** Cozy bedtime comedy • Slapstick chibi animation
-
-### Google AI Flow Prompt (`9:16` • ~8–10 Seconds • With On-Screen Hook)
-```text
-Vertical 9:16 3D cute chubby chibi animated style featuring Dudu (round brown bear) and Bubu (round white panda with black ears and eye patches) in a dimly lit blue-toned cozy bedroom at night. Clean rounded white top safe-zone banner with bold dark text reading "Every night at 2 AM! 🛌❄️". Beat 1 (0-3s): Dudu snores peacefully rolled up in the entire fluffy blanket like a giant sushi roll while tiny Bubu shivers violently with chattering teeth and ice cubes floating around her. Beat 2 (3-7s): Bubu pulls with all her might, braces both feet against Dudu's tummy, and yanks hard—spinning Dudu like a rolling pin across the bed. Beat 3 (7-10s): Bubu wraps herself smugly in the whole blanket with a cozy smile while Dudu lands upside down wearing only a tiny sock on his head. Expressive cartoon physics, zero dialogue, playful comedy sound design, no watermark or extra text.
-```
-
-- **Short Title (YT Shorts / FB):** `Who steals the blanket at 2 AM? 🛌❄️ #shorts`
-- **FB / IG Caption + Hashtags (Max 5):**
-```text
-The ultimate midnight blanket battle! 🛌😂 Tag the blanket hog!
-
-#DuduBubu #BedtimeComedy #CoupleGoals #CuteAnimation #Shorts
-```
-- **Facebook `Add topics`:** `Comedy` / `Couples` / `Animation`
+## 6. The 1% Battery Betrayal 🔋
+- **On-Screen Hook (Top Safe Zone):** `Deadliest crime in a relationship ⚡`
+- **Video Prompt (9:16, 8–10s):**
+  > Cute 3D cartoon brown bear (Dudu) panicking as his phone flashes 1% red battery. He spots white bear (Bubu)'s phone charging peacefully at 99% on the nightstand. Looking left and right like a sneaky ninja, Dudu unplugs Bubu's charger and plugs in his own phone. Instantly, Bubu pops up from behind the sofa with dramatic glowing red anime eyes and a dark aura behind her. Dudu freezes, sweats profusely, and slowly plugs Bubu's phone back in. Vertical 9:16, expressive 3D cartoon comedy, no watermark, no dialogue.
+- **Caption:** `Never touch her charger if you love your life ⚡💀` `#dudububu #relatable #phonebattery #viralreels`
 
 ---
 
-## 4. The Shopping Box Avalanche 📦
-
-**Style / Vibe:** Relatable couple humor • Cute puppy-eyes comedy
-
-### Google AI Flow Prompt (`9:16` • ~8–10 Seconds • With On-Screen Hook)
-```text
-Vertical 9:16 3D cute chubby chibi animated style featuring Dudu (round brown bear) and Bubu (round white panda with black ears and eye patches) in a bright cozy living room doorway. Clean rounded white top safe-zone banner with bold dark text reading "Just one small order... 📦😅". Beat 1 (0-3s): Dudu opens the front door and freezes with his jaw dropping to the floor as a towering mountain of 15 brown delivery boxes wobbles outside. Beat 2 (3-7s): Dudu crosses his arms looking grumpy and points at the boxes; Bubu instantly inflates huge glistening anime puppy-eyes with tiny floating pink hearts. Beat 3 (7-10s): Dudu's grumpy face melts immediately into a goofy blush as he happily lifts the giant wobbling tower of boxes for Bubu. Expressive cartoon physics, zero dialogue, playful comedy sound design, no watermark or extra text.
-```
-
-- **Short Title (YT Shorts / FB):** `When she says "just one small parcel" 📦😂 #shorts`
-- **FB / IG Caption + Hashtags (Max 5):**
-```text
-One look from those puppy eyes and he carries everything! 📦💖 Tag your shopping partner!
-
-#DuduBubu #ShoppingHumor #CoupleReels #CuteCartoon #Shorts
-```
-- **Facebook `Add topics`:** `Comedy` / `Couples` / `Animation`
+## 7. "My Diet Starts Today!" 🥗🍰
+- **On-Screen Hook (Top Safe Zone):** `Day 1 of her strict diet... 👀`
+- **Video Prompt (9:16, 8–10s):**
+  > Cute 3D cartoon white bear (Bubu) wearing a tiny fitness headband, holding a single green lettuce leaf proudly in front of brown bear (Dudu) in the kitchen. Dudu claps happily—until he notices frosting on Bubu's nose. Camera circles behind Bubu's back revealing she is hiding a massive 3-layer chocolate cake behind her! Caught red-handed, Bubu nervously offers Dudu one tiny strawberry from the cake with a guilty puppy-eyes smile. Vertical 9:16, bright cozy kitchen, smooth 3D animation, no watermark, no dialogue.
+- **Caption:** `Diet = Did I Eat That? 🍰😂` `#dudububu #diet #foodielife #cutereels`
 
 ---
 
-## 5. The "I Can Handle Spicy" Challenge 🔥
+## 10. Pay Attention to Me! 📦
+- **On-Screen Hook (Top Safe Zone):** `When he scrolls Reels instead of cuddling 📱`
+- **Video Prompt (9:16, 8–10s):**
+  > Cute 3D cartoon brown bear (Dudu) glued to his phone on a cozy couch, laughing at videos and completely ignoring white bear (Bubu) who is poking his cheek for attention. Bubu pouts, gets an idea, disappears for a second, and returns with a giant cute cardboard box labeled "NO PHONE ZONE". She drops it right over Dudu's phone-holding hands, climbs into his lap, and gives him a huge squishy bear hug until Dudu smiles and hugs her back. Vertical 9:16, warm cozy lighting, smooth 3D animation, no watermark, no dialogue.
+- **Caption:** `Modern problems require Bubu solutions 📦❤️` `#dudububu #cuddle #couplegoals #wholesome`
 
-**Style / Vibe:** Overconfident comedy • Slapstick food reaction
 
-### Google AI Flow Prompt (`9:16` • ~8–10 Seconds • With On-Screen Hook)
-```text
-Vertical 9:16 3D cute chubby chibi animated style featuring Dudu (round brown bear) and Bubu (round white panda with black ears and eye patches) at a cozy dining table. Clean rounded white top safe-zone banner with bold dark text reading "He said it wasn't spicy! 🔥🥵". Beat 1 (0-3s): Dudu flexes his tiny round arms confidently and takes a huge heroic slurp of bright red steaming chili noodles while Bubu watches skeptically. Beat 2 (3-7s): Two seconds later, Dudu's face turns bright cherry-red, his ears puff out cartoon steam whistles, and tiny flames pop above his head as he fans his tongue wildly. Beat 3 (7-10s): Calm Bubu giggles and slides a giant frosted glass of cold milk with a tiny umbrella toward him; Dudu hugs the glass crying happy tears. Expressive cartoon physics, zero dialogue, playful comedy sound design, no watermark or extra text.
-```
-
-- **Short Title (YT Shorts / FB):** `Never brag about spicy tolerance! 🔥🥛 #shorts`
-- **FB / IG Caption + Hashtags (Max 5):**
-```text
-Confidence: 100%, Spice tolerance: 0%! 🔥🥵 Tag someone who always regrets the extra chili!
-
-#DuduBubu #SpicyChallenge #FunnyShorts #CoupleComedy #Shorts
-```
-- **Facebook `Add topics`:** `Comedy` / `Food` / `Animation`
-
----

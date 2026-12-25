@@ -3,6 +3,7 @@ import { prisma } from '../services/prisma.service.js';
 import { config } from '../config/index.js';
 import { checkFfmpegAvailable } from '../services/ffmpeg.service.js';
 import { CloudflareImageProvider } from '../providers/image/cloudflare.image.provider.js';
+import { GeminiTTSProvider } from '../providers/tts/gemini.tts.provider.js';
 
 const router = Router();
 
@@ -89,6 +90,9 @@ router.post('/providers', async (req: Request, res: Response, next: NextFunction
 
     if (providerKey === 'cloudflare') {
       CloudflareImageProvider.clearCooldowns();
+    }
+    if (providerKey === 'gemini_tts' || providerKey === 'gemini') {
+      GeminiTTSProvider.clearCooldowns();
     }
 
     res.json({ success: true, data: provider });

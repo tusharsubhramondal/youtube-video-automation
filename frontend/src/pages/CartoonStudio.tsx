@@ -122,12 +122,18 @@ const GENRE_PRESETS: {
 ];
 
 const BENGALI_VOICES = [
-  { id: 'bn-BD-PradeepNeural', label: 'Pradeep (BD Male)' },
-  { id: 'bn-BD-NabanitaNeural', label: 'Nabanita (BD Female)' },
-  { id: 'bn-IN-BashkarNeural', label: 'Bashkar (IN Male)' },
-  { id: 'bn-IN-TanishaaNeural', label: 'Tanishaa (IN Female)' },
-  { id: 'en-US-GuyNeural', label: 'Guy (EN Male)' },
-  { id: 'en-US-JennyNeural', label: 'Jenny (EN Female)' },
+  { id: 'gemini:Kira', label: 'Google AI Speech • Kira (Female)' },
+  { id: 'gemini:Aoede', label: 'Google AI Speech • Aoede (Female)' },
+  { id: 'gemini:Kore', label: 'Google AI Speech • Kore (Female)' },
+  { id: 'gemini:Orus', label: 'Google AI Speech • Orus (Male)' },
+  { id: 'gemini:Charon', label: 'Google AI Speech • Charon (Deep Male)' },
+  { id: 'gemini:Puck', label: 'Google AI Speech • Puck (Lively Male)' },
+  { id: 'bn-BD-PradeepNeural', label: 'EdgeTTS • Pradeep (BD Male)' },
+  { id: 'bn-BD-NabanitaNeural', label: 'EdgeTTS • Nabanita (BD Female)' },
+  { id: 'bn-IN-BashkarNeural', label: 'EdgeTTS • Bashkar (IN Male)' },
+  { id: 'bn-IN-TanishaaNeural', label: 'EdgeTTS • Tanishaa (IN Female)' },
+  { id: 'en-US-GuyNeural', label: 'EdgeTTS • Guy (EN Male)' },
+  { id: 'en-US-JennyNeural', label: 'EdgeTTS • Jenny (EN Female)' },
 ];
 
 export const CartoonStudio: React.FC = () => {

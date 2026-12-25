@@ -689,6 +689,12 @@ export const TranscriptStudio: React.FC = () => {
                       onChange={(e) => setVoiceStyle(e.target.value)}
                       className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-white focus:ring-2 focus:ring-brand-500"
                     >
+                      <option value="gemini:Kira">Google AI Speech • Kira (Female)</option>
+                      <option value="gemini:Aoede">Google AI Speech • Aoede (Female)</option>
+                      <option value="gemini:Kore">Google AI Speech • Kore (Female)</option>
+                      <option value="gemini:Charon">Google AI Speech • Charon (Deep Male)</option>
+                      <option value="gemini:Orus">Google AI Speech • Orus (Male)</option>
+                      <option value="gemini:Puck">Google AI Speech • Puck (Lively Male)</option>
                       <option value="bn-IN-BashkarNeural">Bengali Male (Bashkar - বাংলা)</option>
                       <option value="bn-IN-TanishaaNeural">Bengali Female (Tanishaa - বাংলা)</option>
                       <option value="bn-BD-PradeepNeural">Bengali BD Male (Pradeep)</option>

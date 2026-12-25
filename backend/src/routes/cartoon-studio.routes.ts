@@ -7,11 +7,13 @@ import { upload } from '../middlewares/upload.middleware.js';
 import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
 import { EdgeTTSProvider } from '../providers/tts/edge.tts.provider.js';
+import { GeminiTTSProvider } from '../providers/tts/gemini.tts.provider.js';
 import { getLLMProvider } from '../providers/llm/index.js';
 import { safeParseJson } from '../utils/json.util.js';
 
 const router = Router();
 const edgeTtsProvider = new EdgeTTSProvider();
+const geminiTtsProvider = new GeminiTTSProvider();
 
 export type CartoonFormat = 'short' | 'long';
 export type CartoonExpression =
@@ -589,12 +591,37 @@ router.post('/generate-voices', async (req: Request, res: Response, next: NextFu
       const filename = `tts_${Date.now()}_${shot.index}.mp3`;
       const outPath = path.join(voiceDir, filename);
 
-      await edgeTtsProvider.generateSpeech({
-        text: shot.line,
-        voiceStyle,
-        outputPath: outPath,
-        language: voiceStyle.startsWith('en-') ? 'en' : 'bn',
-      });
+      if (voiceStyle.startsWith('gemini:')) {
+        try {
+          await geminiTtsProvider.generateSpeech({
+            text: shot.line,
+            voiceStyle,
+            outputPath: outPath,
+            language: 'bn',
+          });
+        } catch (gemErr: any) {
+          logger.warn(
+            `[CartoonStudio] Gemini TTS failed (${gemErr?.message}), falling back to EdgeTTS...`
+          );
+          const fallbackVoice =
+            voiceStyle === 'gemini:Aoede' || voiceStyle === 'gemini:Kore'
+              ? 'bn-BD-NabanitaNeural'
+              : 'bn-BD-PradeepNeural';
+          await edgeTtsProvider.generateSpeech({
+            text: shot.line,
+            voiceStyle: fallbackVoice,
+            outputPath: outPath,
+            language: 'bn',
+          });
+        }
+      } else {
+        await edgeTtsProvider.generateSpeech({
+          text: shot.line,
+          voiceStyle,
+          outputPath: outPath,
+          language: voiceStyle.startsWith('en-') ? 'en' : 'bn',
+        });
+      }
       await new Promise((r) => setTimeout(r, 250));
 
       const durationSeconds = await probeAudioDuration(outPath);

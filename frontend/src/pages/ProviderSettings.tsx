@@ -72,6 +72,13 @@ export const ProviderSettings: React.FC = () => {
   const [visibleBackupTokens, setVisibleBackupTokens] = useState<Record<number, boolean>>({});
   const [isSavingCloudflare, setIsSavingCloudflare] = useState(false);
 
+  // Gemini TTS Multi-Key Voice Pool State (dynamic add/remove like Cloudflare)
+  const [geminiTtsPrimaryKey, setGeminiTtsPrimaryKey] = useState<string>('');
+  const [geminiTtsBackupKeys, setGeminiTtsBackupKeys] = useState<string[]>([]);
+  const [showGeminiTtsPrimary, setShowGeminiTtsPrimary] = useState(false);
+  const [visibleGeminiTtsBackups, setVisibleGeminiTtsBackups] = useState<Record<number, boolean>>({});
+  const [isSavingGeminiTts, setIsSavingGeminiTts] = useState(false);
+
   // Agent Model Routing State
   const [agentRouting, setAgentRouting] = useState<Record<string, { provider: string; model?: string }>>({
     RESEARCH: { provider: 'gemini', model: 'gemini-flash-latest' },
@@ -127,6 +134,24 @@ export const ProviderSettings: React.FC = () => {
       if (pollinationsProv) {
         setPollinationsKey(pollinationsProv.apiKey || '');
         setPollinationsModel(pollinationsProv.modelName || 'flux');
+      }
+
+      // Gemini TTS Multi-Key Voice Pool
+      const gemTtsProv = data.providers?.find((p: any) => p.providerKey === 'gemini_tts');
+      if (gemTtsProv) {
+        setGeminiTtsPrimaryKey(gemTtsProv.apiKey || '');
+        let backups: string[] = [];
+        try {
+          if (gemTtsProv.configJson) {
+            const parsed = JSON.parse(gemTtsProv.configJson);
+            if (Array.isArray(parsed.backupKeys)) {
+              backups = parsed.backupKeys.filter((k: any) => typeof k === 'string');
+            }
+          }
+        } catch {
+          // ignore
+        }
+        setGeminiTtsBackupKeys(backups);
       }
 
       // Cloudflare
@@ -235,6 +260,36 @@ export const ProviderSettings: React.FC = () => {
       alert(`Failed to save Pollinations: ${err.message}`);
     } finally {
       setIsSavingPollinations(false);
+    }
+  };
+
+  const handleSaveGeminiTts = async () => {
+    setIsSavingGeminiTts(true);
+    try {
+      const allKeys = [
+        geminiTtsPrimaryKey.trim(),
+        ...geminiTtsBackupKeys.map((k) => k.trim()),
+      ].filter(Boolean);
+      const primary = allKeys[0] || '';
+      const backupKeys = allKeys.slice(1);
+      await settingsService.saveProvider({
+        providerKey: 'gemini_tts',
+        name: 'Google Gemini AI Speech (Multi-Key Pool)',
+        type: 'TTS',
+        apiKey: primary,
+        modelName: 'gemini-2.5-flash-preview-tts',
+        isEnabled: allKeys.length > 0,
+        configJson: JSON.stringify({ backupKeys }),
+      });
+      alert(
+        allKeys.length > 1
+          ? `Saved ${allKeys.length} Gemini Voice API keys to DB (auto-failover enabled)!`
+          : 'Gemini Voice API settings saved to DB!'
+      );
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Failed to save Gemini Voice keys');
+    } finally {
+      setIsSavingGeminiTts(false);
     }
   };
 
@@ -1153,6 +1208,126 @@ export const ProviderSettings: React.FC = () => {
                   onClick={handleSaveCloudflare}
                 >
                   Save Cloudflare Settings
+                </Button>
+              </div>
+            </Card>
+
+            {/* 3B. Google Gemini AI Speech (Multi-Key Voice Pool) */}
+            <Card className="flex flex-col justify-between border-slate-800 bg-gradient-to-b from-slate-900 to-slate-950 hover:border-slate-700 transition-all">
+              <div className="space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 rounded-xl bg-emerald-950 text-emerald-400 border border-emerald-800/60 shadow-inner">
+                      <Mic className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h3 className="font-semibold text-white text-base">
+                          Gemini AI Speech (Voice Pool)
+                        </h3>
+                        <Badge variant="success">AUTO-FAILOVER</Badge>
+                      </div>
+                      <p className="text-xs text-slate-400">
+                        Add multiple Gemini API keys in DB; automatically fails over if one hits quota
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-slate-300">
+                      Key #1 (Primary)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setGeminiTtsBackupKeys((prev) => [...prev, ''])}
+                      className="text-[11px] text-emerald-400 hover:text-emerald-300 font-semibold flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Backup Key
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <Key className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                    <input
+                      type={showGeminiTtsPrimary ? 'text' : 'password'}
+                      value={geminiTtsPrimaryKey}
+                      onChange={(e) => setGeminiTtsPrimaryKey(e.target.value)}
+                      placeholder="AIza..."
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-10 py-2 text-xs text-white focus:ring-1 focus:ring-emerald-500 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowGeminiTtsPrimary(!showGeminiTtsPrimary)}
+                      className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-300 transition-colors"
+                    >
+                      {showGeminiTtsPrimary ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+
+                  {geminiTtsBackupKeys.map((backupKey, idx) => (
+                    <div
+                      key={idx}
+                      className="space-y-1.5 p-2.5 rounded-lg bg-slate-950/60 border border-slate-800/80"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-300">
+                          Key #{idx + 2} (Auto-Fallback)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGeminiTtsBackupKeys((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-slate-500 hover:text-rose-400 transition-colors"
+                          title="Remove backup key"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <Key className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                        <input
+                          type={visibleGeminiTtsBackups[idx] ? 'text' : 'password'}
+                          value={backupKey}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setGeminiTtsBackupKeys((prev) =>
+                              prev.map((item, i) => (i === idx ? val : item))
+                            );
+                          }}
+                          placeholder="AIza..."
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-10 py-2 text-xs text-white focus:ring-1 focus:ring-emerald-500 font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisibleGeminiTtsBackups((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                          }
+                          className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-300 transition-colors"
+                        >
+                          {visibleGeminiTtsBackups[idx] ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-4 mt-2 border-t border-slate-800/60 flex justify-end">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<Save className="w-3.5 h-3.5" />}
+                  isLoading={isSavingGeminiTts}
+                  onClick={handleSaveGeminiTts}
+                >
+                  Save Voice Keys
                 </Button>
               </div>
             </Card>
